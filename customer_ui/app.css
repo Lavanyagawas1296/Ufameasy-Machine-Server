@@ -15,12 +15,12 @@
   --bad: #D13434;
   --bad-bg: #FCE9E9;
   --info-bg: #E8EEFB;
-  --st-running: #1E8E45;
-  --st-paused: #E08A1E;
-  --st-idle: #BAC4D1;
-  --st-off: #FFFFFF;
-  --track-edge: #9AA6B5;
-  --fault: #C62828;
+  --st-running: #16A34A;
+  --st-paused: #F59E0B;
+  --st-idle: #E2E8F0;
+  --st-off: #F8FAFC;
+  --track-edge: #CBD5E1;
+  --fault: #DC2626;
   --radius: 12px;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
@@ -73,8 +73,8 @@ footer { color: var(--muted); font-size: .8rem; padding: 12px 0 28px; }
 
 /* Period controls */
 .period-card { display: flex; align-items: center; gap: 12px 14px; flex-wrap: wrap; }
-.period-controls { display: flex; align-items: center; gap: 12px 14px; flex-wrap: wrap; }
-.custom-dates { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.period-controls { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
+.custom-dates { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
 .loading-note { color: var(--muted); font-size: .85rem; display: inline-flex; align-items: center; gap: 8px; min-height: 20px; }
 .loading-note:not(:empty)::before { content: ""; width: 12px; height: 12px; border: 2px solid var(--border-strong); border-top-color: var(--navy); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -89,7 +89,7 @@ input[type="date"], input[type="datetime-local"] { border: 1px solid var(--borde
 .segmented button { border: 0; border-right: 1px solid var(--border-strong); background: transparent; color: var(--text); min-height: 40px; padding: 0 16px; }
 .segmented button:last-child { border-right: 0; }
 .segmented button.is-active { background: var(--navy); color: #fff; }
-.period-actions { margin-left: auto; display: flex; gap: 10px; flex-wrap: wrap; }
+.period-actions { margin-left: auto; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .button { display: inline-flex; align-items: center; justify-content: center; min-height: 42px; padding: 0 18px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; color: var(--text); text-decoration: none; font-weight: 500; }
 a.button, a.button:visited { color: var(--text); }
 .button:hover { background: #F7F9FC; }
@@ -132,10 +132,10 @@ a.button.is-disabled { pointer-events: none; }
 .track { position: relative; height: 22px; background: var(--st-off); border: 1px solid var(--track-edge); border-radius: 3px; }
 .track.is-future { background: repeating-linear-gradient(135deg, #FFFFFF 0 4px, #E3E7ED 4px 5px); }
 .seg { position: absolute; top: 0; bottom: 0; min-width: 1px; }
-.st-running { background: var(--st-running); }
-.st-paused { background: repeating-linear-gradient(135deg, var(--st-paused) 0 3px, #FFFFFF 3px 4.5px); }
+.st-running { background: var(--st-running); outline: 1px solid rgba(255,255,255,.4); outline-offset: -1px; }
+.st-paused { background: var(--st-paused); outline: 1px solid rgba(255,255,255,.4); outline-offset: -1px; }
 .st-idle { background: var(--st-idle); }
-.st-off { background: var(--st-off); }
+.st-off { background: var(--st-off); border: 1px dashed #CBD5E1; }
 .fault { position: absolute; top: -4px; bottom: -4px; width: 3px; margin-left: -1.5px; background: var(--fault); }
 .timeline-axis { margin-top: -2px; }
 .axis { position: relative; height: 16px; }
@@ -166,13 +166,14 @@ a.button.is-disabled { pointer-events: none; }
 .data-table td { padding: 9px 10px; border-top: 1px solid var(--border); vertical-align: top; }
 .data-table .num { text-align: right; }
 .data-table td.nowrap { white-space: nowrap; }
-.jobs-table { min-width: 880px; }
-.jobs-table .c-date { width: 112px; }
-.jobs-table .c-operator { width: 14%; }
-.jobs-table .c-time { width: 64px; }
-.jobs-table .c-run { width: 104px; }
-.jobs-table .c-result { width: 150px; }
-.jobs-table .c-reason { width: 19%; }
+.jobs-table { min-width: 980px; }
+.jobs-table .c-file { width: 20%; }
+.jobs-table .c-frequency { width: 88px; }
+.jobs-table .c-date { width: 150px; }
+.jobs-table .c-operator { width: 13%; }
+.jobs-table .c-run { width: 118px; }
+.jobs-table .c-result { width: 140px; }
+.jobs-table .c-reason { width: 18%; }
 .file-cell { overflow-wrap: anywhere; }
 .file-button { border: 0; background: none; padding: 0; color: var(--navy); text-align: left; font: inherit; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
 .not-recorded { color: var(--muted); }
@@ -181,13 +182,18 @@ a.button.is-disabled { pointer-events: none; }
 .result-stopped { background: var(--warn-bg); color: var(--warn); }
 .result-failed { background: var(--bad-bg); color: var(--bad); }
 .result-running { background: var(--info-bg); color: var(--navy); }
+.result-paused { background: var(--warn-bg); color: var(--warn); }
 .result-unrecorded { background: #EEF1F5; color: var(--muted); }
 .total-row td { border-top: 2px solid var(--text); font-weight: 700; }
 .more-button { display: block; margin: 10px auto 0; }
+/* Card head: title + hint side-by-side, wrapping when needed */
+.card-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.card-head h2 { white-space: nowrap; }
 
 /* About */
 .about { color: var(--muted); font-size: .85rem; display: grid; gap: 2px; padding: 0 4px; }
 .about h2 { font-size: .85rem; font-weight: 700; color: var(--muted); margin-bottom: 2px; }
+.about ul { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
 
 /* Logs page */
 .filters-row, .filters, .table-actions, .table-footer { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
@@ -210,11 +216,24 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
 @media (max-width: 1050px) {
   .period-actions { margin-left: 0; }
 }
-@media (max-width: 720px) {
+
+/* Tablet (<=1024px) */
+@media (max-width: 1024px) {
   .topbar-inner, .shell, footer { width: calc(100% - 32px); }
   .topbar-inner { gap: 6px 18px; padding: 10px 0; }
   .page-nav { min-height: 40px; }
   .header-meta { margin-left: 0; }
+  .period-card { gap: 10px; }
+  .period-controls { width: auto !important; }
+  .period-actions { width: auto !important; }
+  .period-actions .button { flex: 1 1 120px; min-width: 0; }
+  .segmented { width: 100%; }
+  .segmented button { flex: 1; padding: 0 6px; min-width: 0; font-size: .875rem; }
+  .custom-dates { width: 100%; }
+  .date-field { flex: 1 1 140px; }
+  .date-field input { flex: 1; min-width: 0; }
+  .running-operator { margin-left: 0; }
+  .axis span.minor { display: none; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .kpi, .kpi-wide { grid-column: span 1; min-height: 0; }
   .timeline-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
@@ -222,100 +241,223 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
   .bars { grid-template-columns: 36px minmax(0, 1fr); }
   .bars-plot { height: 110px; }
   .bars-labels { font-size: .6rem; }
-  .date-field { flex: 1 1 140px; }
-  .date-field input { flex: 1; min-width: 0; }
-  .segmented { width: 100%; }
-  .segmented button { flex: 1; padding: 0 6px; }
-  .running-operator { margin-left: 0; }
-  .axis span.minor { display: none; }
+  .card-head { gap: 6px; }
+  /* Job history: labelled cards, no horizontal scroll */
+  .jobs-card { padding: 16px; }
+  .jobs-card .table-wrap { overflow: visible; }
+  .jobs-table, .jobs-table tbody, .jobs-table tfoot, .jobs-table tr, .jobs-table td { display: block; width: 100%; }
+  .jobs-table { min-width: 0; font-size: .9rem; }
+  .jobs-table colgroup, .jobs-table thead { display: none; }
+  .jobs-table tbody { display: grid; gap: 10px; }
+  .jobs-table tfoot { display: grid; gap: 6px; margin-top: 4px; }
+  .jobs-table tr { background: #F9FBFD; border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; }
+  .jobs-table td { display: grid; grid-template-columns: minmax(110px, 40%) minmax(0, 1fr); gap: 10px; align-items: start; padding: 7px 0; border-top: 1px solid var(--border); white-space: normal; overflow: visible; }
+  .jobs-table td:first-child { border-top: 0; }
+  .jobs-table td::before { content: attr(data-label); color: var(--muted); font-size: .78rem; font-weight: 600; padding-top: 2px; }
+  .jobs-table td.nowrap { white-space: normal; }
+  .jobs-table td.cell-clip { overflow: visible; }
+  .jobs-table .file-button { white-space: normal; overflow-wrap: anywhere; }
+  .jobs-table .result { justify-self: start; }
+  .jobs-table tr.total-row { background: #F1F4F8; border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 14px; display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; }
+  .jobs-table tr.total-row td { display: inline; border-top: 0; padding: 0; font-weight: 700; white-space: nowrap; }
+  .jobs-table tr.total-row td::before { display: none; }
+  .jobs-table tr.more-row { background: transparent; border: 0; border-radius: 0; padding: 0 2px; }
+  .jobs-table tr.more-row td { display: block; color: var(--muted); font-size: .82rem; padding: 0; border-top: 0; }
+  .jobs-table tr.more-row td::before { display: none; }
+  .more-button { width: 100%; }
 }
 
-/* Print: one upright A4 page, the same page as "Download PDF" (server/customer_report_pdf.py).
-   The page margin is 0 so the browser has no room to print its own header, footer or URL;
-   the 12 mm margin is padding on the body. Sizes are in mm/pt to match the PDF. */
+/* Small tablet / large phone (<=768px) */
+@media (max-width: 768px) {
+  .shell { padding: 16px 0 12px; }
+  .page, .report-body { gap: 12px; }
+  .card { padding: 16px; }
+  h1 { font-size: 1.35rem; }
+  .running-card { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .running-operator { margin-left: 0; width: 100%; }
+  .timeline-row { gap: 2px; }
+  .day-label { font-size: .82rem; font-weight: 600; }
+  .day-note { font-size: .75rem; }
+  .track { height: 18px; }
+  .bars-plot { height: 90px; }
+  .bars-y { font-size: .65rem; }
+  .kpi-value { font-size: 1.3rem; }
+  .kpi h2 { font-size: .82rem; }
+  .kpi-sub { font-size: .75rem; }
+  .period-actions .button { flex: 1 1 calc(50% - 4px); }
+  #printReport { display: none; }  /* print-to-PDF broken on mobile; use Download PDF */
+}
+
+/* Phone (<=480px) */
+@media (max-width: 480px) {
+  .topbar-inner { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; padding: 8px 0; }
+  .brand { grid-column: 1; }
+  .header-meta { grid-column: 1 / -1; justify-content: space-between; width: 100%; margin-left: 0; font-size: .78rem; flex-wrap: nowrap; }
+  .product-sub { display: none; }
+  #freshness { display: none; }
+  .page-nav { grid-column: 1 / -1; width: calc(100% + 32px); margin: 4px -16px 0; display: flex; gap: 0; border-top: 1px solid var(--border); }
+  .page-nav a { flex: 1; justify-content: center; padding: 10px 0 8px; border-bottom: 3px solid transparent; font-size: .9rem; }
+  .page-nav a.is-active { border-color: var(--navy); }
+  .shell { padding: 12px 0 8px; }
+  .card { padding: 14px; border-radius: 10px; }
+  .page, .report-body { gap: 10px; }
+  .report-title h1 { font-size: 1.2rem; }
+  .report-title .subtle { font-size: .8rem; }
+  .period-card { gap: 8px; }
+  .segmented button { font-size: .82rem; min-height: 38px; }
+  .period-actions { gap: 6px; }
+  .period-actions .button { flex: 1 1 100%; min-height: 42px; }
+  .kpis { gap: 8px; }
+  .kpi { padding: 12px; }
+  .kpi-value { font-size: 1.25rem; }
+  .kpi-sub { font-size: .72rem; }
+  .timeline-rows { gap: 10px; }
+  .timeline-row { gap: 3px; }
+  .track { height: 16px; }
+  .fault { width: 2px; }
+  .legend { gap: 6px 14px; font-size: .78rem; }
+  .swatch { width: 12px; height: 9px; }
+  .jobs-card { padding: 14px; }
+  .jobs-table { font-size: .85rem; }
+  .jobs-table td { grid-template-columns: minmax(88px, 36%) 1fr; gap: 8px; }
+  .filters-row { flex-direction: column; align-items: stretch; gap: 10px; }
+  .table-actions { width: 100%; }
+  .table-actions .button { flex: 1; }
+}
+
+/* Tiny phone (<=360px) */
+@media (max-width: 360px) {
+  .topbar-inner, .shell, footer { width: calc(100% - 24px); }
+  .card { padding: 12px; }
+  .kpis { gap: 6px; }
+  .kpi-value { font-size: 1.1rem; }
+  .period-actions .button { font-size: .82rem; }
+  .jobs-table td { grid-template-columns: 80px 1fr; gap: 6px; }
+}
+
+
+/* Print: one upright A4 page via the browser's Save-as-PDF / Ctrl+P.
+   Fonts and sizes deliberately match customer_report_pdf.py so both outputs look the same. */
 @page { size: A4 portrait; margin: 0; }
 @media print {
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  :root { --good: #1E7F3E; --warn: #B35F06; --bad: #C62828; --text: #1A2433; --muted: #5F6B7C; }
-  html, body { background: #fff; width: 210mm; min-width: 0; }
-  body { margin: 0; padding: 12mm; font-family: Arial, Helvetica, sans-serif; font-size: 8pt; line-height: 1.2; color: var(--text); }
+  :root { --good: #1E7F3E; --warn: #B35F06; --bad: #C62828; --text: #1A2433; --muted: #5F6B7C;
+         --st-running:#16A34A; --st-paused:#F59E0B;
+         --st-idle:#E2E8F0; --st-off:#F8FAFC; --track-edge:#CBD5E1; --fault:#DC2626; }
+  /* Force 210 mm width so phone viewport breakpoints do not fire */
+  html { background: #fff !important; width: 210mm !important; min-width: 210mm !important; }
+  body { background: #fff !important; width: 186mm !important; min-width: 0 !important;
+         margin: 0 !important; padding: 12mm !important;
+         font-family: Arial, Helvetica, sans-serif; font-size: 10pt; line-height: 1.25; color: var(--text); }
   .topbar, body > footer, .no-print, .skip-link, .notice, .toast, dialog, #page-logs, .more-button, .over-cap { display: none !important; }
   .shell { width: auto; margin: 0; padding: 0; }
-  #page-report { display: flex !important; flex-direction: column; gap: 0; height: 272.5mm; overflow: hidden; }
-  .report-body { display: block; flex: 0 1 auto; min-height: 0; overflow: hidden; opacity: 1 !important; }
+  #page-report { display: flex !important; flex-direction: column; gap: 0; overflow: hidden; }
+  .report-body { display: block; min-height: 0; overflow: hidden; opacity: 1 !important; }
   .card { background: none; border: 0; border-radius: 0; padding: 0; break-inside: avoid; }
-  .card-head { display: flex; align-items: baseline; gap: 3mm; height: 6.5mm; margin: 0; }
-  .card-head h2 { font-size: 10pt; }
-  .card-head .subtle { font-size: 7.5pt; color: var(--muted); }
+  .card-head { display: flex; align-items: baseline; gap: 3mm; height: 8mm; margin: 0; }
+  .card-head h2 { font-size: 13pt; }
+  .card-head .subtle { font-size: 9pt; color: var(--muted); }
 
-  /* Header: logo, title, machine, period, generated */
-  .print-header { display: grid; grid-template-columns: 16mm minmax(0, 1fr) auto; column-gap: 4mm; align-items: start; height: 18.5mm; border-bottom: .9pt solid var(--navy); flex: none; }
+  /* Header */
+  .print-header { display: grid; grid-template-columns: 16mm minmax(0,1fr) auto; column-gap: 4mm; align-items: start; height: 20mm; border-bottom: .9pt solid var(--navy); flex: none; }
   .print-logo { display: block; width: 14.5mm; height: 16mm; }
-  .print-h1 { font-size: 16pt; font-weight: 700; line-height: 1; padding-top: 2mm; }
-  .print-sub { font-size: 8pt; color: var(--muted); margin-top: 1.7mm; }
-  .print-meta { margin: 0; padding-top: 1.5mm; font-size: 8pt; text-align: right; }
-  .print-meta div { line-height: 4.4mm; white-space: nowrap; }
+  .print-h1 { font-size: 20pt; font-weight: 700; line-height: 1; padding-top: 1mm; }
+  .print-sub { font-size: 10pt; color: var(--muted); margin-top: 1.5mm; }
+  .print-meta { margin: 0; padding-top: 1mm; font-size: 10pt; text-align: right; }
+  .print-meta div { line-height: 5.2mm; white-space: nowrap; }
   .print-meta dt { display: inline; color: var(--muted); }
   .print-meta dd { display: inline; margin: 0 0 0 .25em; font-weight: 700; }
 
-  /* Summary cards: 2 over 4, each 19 mm high */
-  .kpis { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 3mm; margin-top: 3.5mm; }
-  .kpi { min-height: 0; height: 19mm; gap: 0; padding: 1.9mm 3mm 0; border: .6pt solid var(--border-strong); border-radius: 1.8mm; background: #fff; overflow: hidden; }
+  /* Summary KPI cards: 2 rows — 2 wide + 4 narrow — each 24 mm tall */
+  .kpis { display: grid !important; grid-template-columns: repeat(12, minmax(0,1fr)) !important; gap: 4mm !important; margin-top: 4mm !important; }
+  .kpi { min-height: 0 !important; height: 24mm !important; gap: 0 !important; padding: 2.2mm 3mm 0 !important; border: .6pt solid var(--border-strong); border-radius: 2mm; background: #fff; overflow: hidden; }
   .kpi-waiting { border-style: dashed; background: #FAFBFC; }
-  .kpi h2 { font-size: 7.5pt; line-height: 3.4mm; font-weight: 400; }
-  .kpi-value { font-size: 14pt; line-height: 6.3mm; margin: 0; }
-  .kpi-sub { font-size: 6.6pt; line-height: 2.9mm; }
+  .kpi h2 { font-size: 9pt; line-height: 4mm; font-weight: 400; }
+  .kpi-value { font-size: 17pt; line-height: 7mm; margin: 0; }
+  .kpi-sub { font-size: 8pt; line-height: 3.5mm; }
 
   /* Timeline */
-  .timeline-card { margin-top: 4mm; }
+  .timeline-card { margin-top: 5mm; }
   .timeline-rows { gap: 0; }
-  .timeline-row { grid-template-columns: 28mm minmax(0, 1fr) 50.5mm; gap: 0; height: 7mm; }
-  .day-label { font-size: 7.3pt; }
-  .day-note { font-size: 6.6pt; line-height: 2.7mm; padding-left: 2.5mm; }
-  .track { height: 4.5mm; border: .45pt solid var(--track-edge); border-radius: 0; }
+  .timeline-row { grid-template-columns: 28mm minmax(0,1fr) 50.5mm !important; gap: 0 !important; height: 9mm !important; }
+  .day-label { font-size: 9pt; }
+  .day-note { font-size: 8pt; line-height: 3.3mm; padding-left: 2.5mm; }
+  .track { height: 5.5mm; border: .45pt solid var(--track-edge); border-radius: 0; }
   .fault { top: -1mm; bottom: -1mm; width: .9mm; margin-left: -.45mm; }
-  .timeline-axis { height: 3.6mm; margin: 0; }
-  .axis { height: 3.6mm; }
-  .axis span { font-size: 6.3pt; }
-  .bars { grid-template-columns: 9.5mm minmax(0, 1fr); column-gap: 1.5mm; }
-  .bars-y { font-size: 6.3pt; padding-top: 3mm; }
-  .bars-plot { height: 27mm; gap: 0 .4mm; border-bottom: .5pt solid var(--track-edge); }
+  .timeline-axis { height: 4mm; margin: 0; }
+  .axis { height: 4mm; }
+  .axis span { font-size: 8pt; }
+  .bars { grid-template-columns: 11mm minmax(0,1fr); column-gap: 1.5mm; }
+  .bars-y { font-size: 8pt; padding-top: 3mm; }
+  .bars-plot { height: 30mm; gap: 0 .4mm; border-bottom: .5pt solid var(--track-edge); }
   .bar-fault, .bar-fault-space { flex: 0 0 3mm; }
   .bar-fault { border-left-width: 1.1mm; border-right-width: 1.1mm; border-top-width: 2.2mm; margin-bottom: .4mm; }
   .bar { border-width: .4pt; max-width: none; }
-  .bars-labels, .bars-months { font-size: 6pt; }
+  .bars-labels, .bars-months { font-size: 7.5pt; }
   .bars-labels span { padding-top: .8mm; }
-  .legend { margin-top: 1.4mm; font-size: 6.8pt; gap: 0 5mm; }
-  .legend li { gap: 1.2mm; }
-  .swatch { width: 3.4mm; height: 2.6mm; border-width: .4pt; }
-  .swatch-fault { width: .9mm; height: 3.2mm; margin: 0 1.25mm; }
+  .legend { margin-top: 2mm; font-size: 8pt; gap: 0 5mm; }
+  .legend li { gap: 1.5mm; }
+  .swatch { width: 3.8mm; height: 3mm; border-width: .4pt; }
+  .swatch-fault { width: .9mm; height: 3.5mm; margin: 0 1.4mm; }
 
-  /* Job Execution History: the 15 newest jobs, a "+ N more" line and the totals row */
-  .jobs-card { margin-top: 4.5mm; }
-  .jobs-card .card-head { height: 6mm; }
+  /* Job history table */
+  .jobs-card { margin-top: 5mm; }
+  .jobs-card .card-head { height: 8mm; }
   .table-wrap { overflow: visible; }
-  .jobs-table { min-width: 0; table-layout: fixed; font-size: 7.3pt; }
-  .jobs-table .c-date { width: 19mm; }
-  .jobs-table .c-operator { width: 25mm; }
-  .jobs-table .c-file { width: 44mm; }
-  .jobs-table .c-time { width: 11mm; }
-  .jobs-table .c-run { width: 17mm; }
-  .jobs-table .c-result { width: 24mm; }
-  .jobs-table .c-reason { width: 35mm; }
-  .jobs-table th { height: 5.5mm; padding: 0 1.5mm; font-size: 7pt; font-weight: 400; background: #F1F4F8; vertical-align: middle; }
-  .jobs-table td { height: 5.2mm; padding: 0 1.5mm; border-top: .5pt solid var(--border); vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .jobs-table { display: table !important; min-width: 0 !important; table-layout: fixed !important; font-size: 9pt !important; width: 100% !important; }
+  .jobs-table colgroup { display: table-column-group !important; }
+  .jobs-table thead { display: table-header-group !important; }
+  .jobs-table tbody { display: table-row-group !important; }
+  .jobs-table tfoot { display: table-footer-group !important; }
+  .jobs-table tr { display: table-row !important; background: none !important; border: 0 !important; border-radius: 0 !important; padding: 0 !important; width: auto !important; }
+  .jobs-table .c-file     { width: 30mm; }
+  .jobs-table .c-frequency{ width: 18mm; }
+  .jobs-table .c-date     { width: 23mm; }
+  .jobs-table .c-operator { width: 20mm; }
+  .jobs-table .c-run      { width: 18mm; }
+  .jobs-table .c-result   { width: 24mm; }
+  .jobs-table .c-reason   { width: 30mm; }
+  .jobs-table th { height: 7mm; padding: 0 1.5mm; font-size: 9pt; font-weight: 400; background: #F1F4F8; vertical-align: middle; }
+  .jobs-table td { display: table-cell !important; width: auto !important; height: 6.5mm; padding: 0 1.5mm !important; border-top: .5pt solid var(--border) !important; vertical-align: middle !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; grid-template-columns: none !important; }
+  .jobs-table td::before { display: none !important; }
+  .jobs-table td:first-child { border-top: .5pt solid var(--border); }
+  .jobs-table td.cell-clip { overflow: hidden; }
   .jobs-table td.file-cell, .file-button { overflow-wrap: normal; }
   .file-button { color: var(--text); text-decoration: none; white-space: nowrap; }
-  .result { font-size: 6.6pt; line-height: 3.3mm; padding: 0 1.7mm; border-radius: 1.65mm; }
+  .result { font-size: 8pt !important; line-height: 4mm !important; padding: 0 2mm !important; border-radius: 2mm !important; display: inline-block !important; }
   tr.print-only { display: table-row; }
-  .more-row td { font-size: 7pt; color: var(--muted); }
-  .total-row td { height: 5.6mm; border-top: .8pt solid var(--text); }
-  .empty-state { padding: 1.5mm 1.5mm 0; font-size: 7.3pt; }
+  .more-row td { font-size: 9pt; color: var(--muted); }
+  .total-row td { height: 7mm; border-top: .8pt solid var(--text); font-weight: 700; }
+  .empty-state { padding: 1.5mm 1.5mm 0; font-size: 9pt; }
 
-  /* About and sign-off */
-  .about { margin-top: 2mm; padding: 0; gap: 0; font-size: 6.8pt; line-height: 3mm; }
-  .about h2 { font-size: 7.5pt; margin: 0 0 .2mm; }
+  /* About */
+  .about { margin-top: 2.5mm; padding: 0; gap: 0; font-size: 8.5pt; line-height: 3.2mm; }
+  .about h2 { font-size: 9pt; margin: 0 0 .5mm; }
+  .about ul { margin: 0; padding-left: 3.5mm; gap: 0; }
+
+  /* Sign-off footer */
   .print-footer { display: flex; align-items: baseline; flex: none; width: auto; margin: auto 0 0; padding: 0 0 1.5mm; font-size: 8.5pt; color: var(--text); }
   .sign-line { display: inline-block; width: 70mm; border-bottom: .6pt solid var(--text); margin: 0 8mm 0 2mm; }
   .sign-line-short { width: 40mm; }
+
+  /* ---- Reset ALL mobile-responsive overrides for print ---- */
+  .topbar-inner, .shell, footer { width: auto !important; }
+  .period-card { flex-direction: row !important; }
+  .segmented { width: auto !important; }
+  .segmented button { flex: 0 1 auto !important; }
+  .custom-dates { width: auto !important; }
+  .running-card { flex-direction: row !important; }
+  .running-operator { margin-left: auto !important; width: auto !important; }
+  .kpi, .kpi-wide { grid-column: span 1 !important; }  /* span is set inline; let it be */
+  .timeline-rows { gap: 0 !important; }
+  .timeline-axis > span { display: inline !important; }
+  .bars { grid-template-columns: 11mm minmax(0,1fr) !important; }
+  .filters-row { flex-direction: row !important; }
+  .table-actions { width: auto !important; }
+  .jobs-card { padding: 0 !important; }
+  .jobs-card .table-wrap { overflow: visible !important; }
+  .more-button { width: auto !important; }
+  .page-nav { display: none !important; }
+
 }
+

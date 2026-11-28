@@ -38,8 +38,10 @@ class CustomerApiTests(unittest.TestCase):
         with state.lock:
             self.saved_parameters = copy.deepcopy(state.parameters)
             self.saved_rmc_states = copy.deepcopy(state.rmc_states)
+            self.saved_machine_statuses = copy.deepcopy(state.machine_statuses)
             state.parameters.clear()
             state.rmc_states.clear()
+            state.machine_statuses.clear()
 
         config.TELEMETRY_DB_PATH = self.telemetry_path
         config.CUSTOMER_DEVICE_ID = "customer-test-device"
@@ -78,6 +80,8 @@ class CustomerApiTests(unittest.TestCase):
             state.parameters.update(self.saved_parameters)
             state.rmc_states.clear()
             state.rmc_states.update(self.saved_rmc_states)
+            state.machine_statuses.clear()
+            state.machine_statuses.update(self.saved_machine_statuses)
         customer_stats.clear_overview_cache()
         reset_rate_limits()
         self.temp_dir.cleanup()
@@ -270,6 +274,36 @@ class CustomerApiTests(unittest.TestCase):
 
         self.assertEqual(status["state"], "paused")
         self.assertEqual(status["last_seen"], "2026-11-06T12:00:00Z")
+
+    def test_overview_uses_fresh_mqtt_status(self):
+        now = datetime(2026, 11, 6, 12, 0, tzinfo=timezone.utc)
+        state.update_machine_status("customer-test-device", status="running", progress=42.5, observed_at=now)
+
+        overview = customer_stats.overview("customer-test-device", "7d", now=now)
+
+        self.assertEqual(overview["status"], {"state": "running", "last_seen": "2026-11-06T12:00:00Z"})
+        self.assertEqual(overview["progress"], 42.5)
+        self.assertEqual(overview["status_source"], "mqtt")
+
+    def test_overview_uses_db_when_mqtt_status_is_stale(self):
+        now = datetime(2026, 11, 6, 12, 0, tzinfo=timezone.utc)
+        self._add_event(1, now - timedelta(minutes=1), "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "idle"})
+        state.update_machine_status("customer-test-device", status="running", progress=42.5, observed_at=now - timedelta(seconds=31))
+
+        overview = customer_stats.overview("customer-test-device", "7d", now=now)
+
+        self.assertEqual(overview["status"]["state"], "idle")
+        self.assertIsNone(overview["progress"])
+        self.assertEqual(overview["status_source"], "db_fallback")
+
+    def test_overview_uses_db_on_boot_before_mqtt(self):
+        now = datetime(2026, 11, 6, 12, 0, tzinfo=timezone.utc)
+        self._add_event(1, now, "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "paused"})
+
+        overview = customer_stats.overview("customer-test-device", "7d", now=now)
+
+        self.assertEqual(overview["status"]["state"], "paused")
+        self.assertEqual(overview["status_source"], "db_fallback")
 
     def test_disconnect_event_overrides_stale_idle_state(self):
         now = datetime(2026, 11, 6, 12, 0, tzinfo=timezone.utc)

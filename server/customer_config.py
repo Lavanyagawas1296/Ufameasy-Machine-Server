@@ -9,6 +9,9 @@ from pathlib import Path
 
 POLL_CACHE_TTL_S = 2
 OFFLINE_AFTER_S = 30
+# A received MQTT state is live only for this long.  Older snapshots are
+# deliberately presented as database fallbacks, not as a current connection.
+MQTT_STATUS_FRESHNESS_S = 30
 WINDOWS = {
     "24h": timedelta(hours=24),
     "7d": timedelta(days=7),
@@ -45,10 +48,29 @@ GZIP_MIN_SIZE = 500
 
 
 def machine_label(device_id: str) -> str:
-    return os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or device_id
+    return os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or "Machine 01"
 
 
-REPORT_MAX_DAYS = 92
+DEFAULT_REPORT_MAX_DAYS = 366
+MAX_REPORT_MAX_DAYS = 3660
+
+
+def report_max_days() -> int:
+    """Maximum inclusive custom-report period, configurable for this install.
+
+    A year is the safe default: it allows useful annual reports without letting
+    an accidental date selection render an unbounded number of daily timeline
+    rows.  Larger on-premise histories can be enabled with
+    ``CUSTOMER_REPORT_MAX_DAYS`` (up to ten years).
+    """
+    raw = os.getenv("CUSTOMER_REPORT_MAX_DAYS", str(DEFAULT_REPORT_MAX_DAYS)).strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_REPORT_MAX_DAYS
+    return value if 1 <= value <= MAX_REPORT_MAX_DAYS else DEFAULT_REPORT_MAX_DAYS
+
+
 REPORT_MAX_JOBS = 500
 
 

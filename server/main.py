@@ -86,6 +86,13 @@ async def lifespan(app: FastAPI):
         logger.info("Starting in customer mode")
     init_db()
     mark_rmc_inflight_unknown()
+    if CUSTOMER_MODE:
+        from server import customer_config, customer_stats
+        if customer_config.CUSTOMER_DEVICE_ID:
+            try:
+                customer_stats.seed_machine_status(customer_config.CUSTOMER_DEVICE_ID)
+            except customer_stats.CustomerDataError:
+                pass
     start_mqtt()
     telemetry_task = asyncio.create_task(_customer_telemetry_notifications()) if CUSTOMER_MODE else None
     try:

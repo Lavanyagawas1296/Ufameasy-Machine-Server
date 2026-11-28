@@ -21,7 +21,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 DAY = date(2026, 11, 10)                                   # a Tuesday
 NOW = datetime(2026, 11, 11, 12, 0, tzinfo=IST)
 _ENV = ("CUSTOMER_MODE", "CUSTOMER_SHOW_OPERATOR", "CUSTOMER_SHIFT_START", "CUSTOMER_SHIFT_END",
-        "CUSTOMER_MACHINE_LABEL")
+        "CUSTOMER_MACHINE_LABEL", "CUSTOMER_REPORT_MAX_DAYS")
 
 
 def ist(day, hhmm, seconds=0):
@@ -179,16 +179,15 @@ class UsageReportTests(unittest.TestCase):
         rep = self._report()
 
         self.assertEqual(rep["jobs_summary"], {"count": 4, "completed": 2, "stopped_early": 2, "faults": 1, "not_closed": 1})
-        results = [(j["display_name"], j["result"], j["reason"]) for j in rep["jobs"]]
+        results = [(j["display_name"], j["frequency"], j["total_run_seconds"], j["result"], j["reason"])
+                   for j in rep["jobs"]]
         self.assertEqual(results, [
-            ("part_C.gcode", "completed", ""),
-            ("part_C.gcode", "unrecorded", ""),
-            ("part_A.gcode", "stopped", ""),
-            ("part_B.gcode", "failed", "Emergency stop active"),
-            ("part_A.gcode", "completed", ""),          # temp .gcd name replaced by current_file
+            ("part_C.gcode", 2, 1800, "completed", ""),
+            ("part_A.gcode", 2, 5400, "stopped", ""),    # temp .gcd name replaced by current_file
+            ("part_B.gcode", 1, 1200, "failed", "Emergency stop active"),
         ])
-        self.assertEqual(rep["jobs"][-1]["run_seconds"], 4800.0)
-        self.assertIsNone(rep["jobs"][1]["ended_at"])
+        self.assertEqual(rep["job_file_count"], 3)
+        self.assertEqual(rep["job_total_run_seconds"], 8400)
         files = {f["display_name"]: f for f in rep["files"]}
         self.assertEqual((files["part_A.gcode"]["runs"], files["part_A.gcode"]["done"], files["part_A.gcode"]["stopped"]), (2, 1, 1))
         self.assertEqual(files["part_A.gcode"]["total_seconds"], 5400)
@@ -223,6 +222,19 @@ class UsageReportTests(unittest.TestCase):
 
         os.environ["CUSTOMER_SHOW_OPERATOR"] = "1"
         self.assertEqual(self._report(now=now)["running_now"]["operator"], "bob")
+
+    def test_paused_active_job_matches_the_live_banner(self):
+        self._conn(ist(DAY, "09:00"), "connected")
+        self._job(ist(DAY, "11:20"), "started", gcode_file="paused.gcode")
+        self._state(ist(DAY, "11:20"), "running")
+        self._state(ist(DAY, "11:35"), "paused")
+
+        rep = self._report(now=ist(DAY, "11:57"))
+
+        self.assertEqual(rep["running_now"]["state"], "paused")
+        self.assertEqual(rep["jobs"][0]["result"], "paused")
+        self.assertEqual(rep["jobs"][0]["frequency"], 1)
+        self.assertIn(",1,Paused,", "".join(report.jobs_csv(rep)))
 
     def test_no_running_banner_when_the_machine_is_idle(self):
         self._conn(ist(DAY, "09:00"), "connected")
@@ -276,13 +288,13 @@ class UsageReportTests(unittest.TestCase):
 
         text = "".join(report.jobs_csv(self._report()))
         lines = text.strip().splitlines()
-        self.assertEqual(lines[0], "date,start_ist,end_ist,run_minutes,file,result,reason")
-        self.assertEqual(lines[1], "2026-11-10,10:00,10:30,25.0,'=cmd.gcode,Stopped by fault,Emergency stop active")
+        self.assertEqual(lines[0], "latest_date,latest_start_ist,latest_end_ist,total_run_minutes,file,frequency,latest_result,latest_reason")
+        self.assertEqual(lines[1], "2026-11-10,10:00,10:30,25.0,'=cmd.gcode,1,Stopped by fault,Emergency stop active")
         self.assertNotIn("carol", text)
 
         os.environ["CUSTOMER_SHOW_OPERATOR"] = "1"
         lines = "".join(report.jobs_csv(self._report())).strip().splitlines()
-        self.assertEqual(lines[0], "date,operator,start_ist,end_ist,run_minutes,file,result,reason")
+        self.assertEqual(lines[0], "latest_date,latest_operator,latest_start_ist,latest_end_ist,total_run_minutes,file,frequency,latest_result,latest_reason")
         self.assertTrue(lines[1].startswith("2026-11-10,carol,10:00,"))
 
     # -- period -----------------------------------------------------------------------
@@ -291,10 +303,25 @@ class UsageReportTests(unittest.TestCase):
         today = date(2026, 11, 13)                          # Friday
         self.assertEqual(report.parse_period(None, None, today=today), (date(2026, 11, 9), today))
         self.assertEqual(report.parse_period("2026-11-01", "2026-11-05", today=today), (date(2026, 11, 1), date(2026, 11, 5)))
-        for bad in (("2026-11-05", "2026-11-01"), ("2026-01-01", "2026-11-05"), ("11/05/2026", "2026-11-06"),
+        # The default is one year, so reports longer than the previous
+        # 92-day limit are accepted.
+        self.assertEqual(report.parse_period("2026-08-01", "2026-11-13", today=today),
+                         (date(2026, 8, 1), today))
+        for bad in (("2026-11-05", "2026-11-01"), ("2025-11-12", "2026-11-13"), ("11/05/2026", "2026-11-06"),
                     ("2026-11-10", "2026-12-30"), (None, "2026-11-05")):
             with self.subTest(period=bad), self.assertRaises(report.InvalidPeriod):
                 report.parse_period(*bad, today=today)
+
+    def test_report_period_limit_is_configurable(self):
+        today = date(2026, 11, 13)
+        os.environ["CUSTOMER_REPORT_MAX_DAYS"] = "100"
+        self.assertEqual(config.report_max_days(), 100)
+        self.assertEqual(report.parse_period("2026-08-06", "2026-11-13", today=today),
+                         (date(2026, 8, 6), today))
+        with self.assertRaises(report.InvalidPeriod):
+            report.parse_period("2026-08-05", "2026-11-13", today=today)
+        os.environ["CUSTOMER_REPORT_MAX_DAYS"] = "not-a-number"
+        self.assertEqual(config.report_max_days(), config.DEFAULT_REPORT_MAX_DAYS)
 
 
 if __name__ == "__main__":

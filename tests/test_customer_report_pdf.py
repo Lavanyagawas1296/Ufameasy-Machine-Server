@@ -103,7 +103,8 @@ class UsageReportPdfTests(unittest.TestCase):
         self.assertTrue(document[startxref:].startswith(b"xref"))
 
     def test_one_upright_a4_page_for_1_15_and_60_jobs(self):
-        for count in (1, 15, 60):
+        threshold = pdf.MAX_JOB_ROWS
+        for count in (1, threshold, 60):
             with self.subTest(jobs=count):
                 self.tearDown()
                 self.setUp()
@@ -112,24 +113,23 @@ class UsageReportPdfTests(unittest.TestCase):
                 self.assertEqual(len(rep["jobs"]), count)
                 self.assert_one_a4_page(document)
                 text = page_text(document)
-                self.assertEqual(text.count(" min\n") >= min(count, 15), True)
-                if count > 15:
-                    self.assertIn(f"+ {count - 15} more jobs in the CSV download", text)
+                self.assertEqual(text.count(" min\n") >= min(count, threshold), True)
+                if count > threshold:
+                    self.assertIn(f"+ {count - threshold} more files in the CSV download", text)
                 else:
-                    self.assertNotIn("more jobs in the CSV download", text)
-                self.assertIn(f"Total: {count} {'job' if count == 1 else 'jobs'}", text)
+                    self.assertNotIn("more files in the CSV download", text)
+                self.assertIn(f"Total: {count} {'file' if count == 1 else 'files'}", text)
 
     def test_page_wording_header_and_footer(self):
         self._jobs(3, results=("completed", "stopped", "failed"))
         _rep, document = self._render(DAY, DAY + timedelta(days=1))
         text = page_text(document)
-        for expected in ("Usage report", "How the machine was used in the selected period.",
+        for expected in ("Usage report", "Run time, jobs and faults for the selected period.",
                          "Machine: ", "Router (Bay 3)", "Period: ", "10 Nov 2026 to 11 Nov 2026",
-                         "Generated: ", "11 Nov 2026, 12:00 IST", "Reviewed by:", "Date:",
-                         "jobs started", "stopped before the end", "Machine faults",
-                         "emergency stop or lost connection", "Parts completed", "Operator",
-                         "Stopped by operator", "Emergency stop active", "Machine fault",
-                         "Running", "Paused", "Idle", "Off", "Times are in IST. Run time excludes paused time."):
+                         "Generated: ", "11 Nov 2026, 12:00 IST", "Jobs started", "Stopped before the end", "Machine faults",
+                         "Emergency stop or lost", "Parts completed", "Operator",
+                         "Stopped by oper", "Emergency stop", "Machine fault",
+                         "Running", "Paused", "Idle", "Off", "Frequency", "Excludes paused time."):
             self.assertIn(expected, text)
         for removed in ("sign-ins", "operator names are turned off", "Not reported by UFAMeasy",
                         "set on the server", "own log", "M0", "E-stop", "device_001",
@@ -151,16 +151,16 @@ class UsageReportPdfTests(unittest.TestCase):
         rep = report.usage_report("device_001", DAY, DAY, now=NOW)
         self.assertNotIn("operator", rep["jobs"][0])        # CUSTOMER_SHOW_OPERATOR is off
         text = page_text(pdf.render(rep))
-        self.assertIn("Not recorded", text)
+        self.assertIn("Not recor", text)  # column truncated at 9pt; full value is "Not recorded"
         self.assertNotIn("asha", text)
 
     def test_jobs_run_equals_completed_plus_stopped_plus_faults(self):
         self._jobs(10, results=("completed", "completed", "stopped", "aborted", "failed"))
         rep, _document = self._render()
         counts = pdf.job_counts(rep)
-        self.assertEqual(counts, {"started": 10, "completed": 4, "stopped": 4, "faults": 2, "running": 0, "no_end": 0})
+        self.assertEqual(counts, {"started": 10, "completed": 4, "stopped": 4, "faults": 2, "running": 0, "paused": 0, "no_end": 0})
         self.assertEqual(counts["started"], counts["completed"] + counts["stopped"] + counts["faults"]
-                         + counts["running"] + counts["no_end"])
+                         + counts["running"] + counts["paused"] + counts["no_end"])
         self.assertIn("40% of jobs started", page_text(pdf.render(rep)))
 
     def test_wording_helpers(self):
@@ -179,11 +179,26 @@ class UsageReportPdfTests(unittest.TestCase):
         self.assertIsNone(pdf.reason_text({"result": "unrecorded", "reason": ""}))
         self.assertEqual(pdf.reason_text({"result": "completed", "reason": ""}), "")
 
+    def test_paused_active_job_is_rendered_as_paused(self):
+        started = datetime(DAY.year, DAY.month, DAY.day, 11, 20, tzinfo=IST)
+        job = {"job_id": "paused", "gcode_file": "paused.gcode"}
+        self._event(started - timedelta(minutes=1), "MachineConnectionEvent", {"state": "connected"})
+        self._event(started, "PrintJobEvent", {"status": "started", **job})
+        self._event(started, "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "running"})
+        self._event(started + timedelta(minutes=15), "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "paused"})
+
+        # Include the current day so the live state is part of the report.
+        rep, document = self._render(DAY, DAY + timedelta(days=1))
+
+        self.assertEqual(rep["jobs"][0]["result"], "paused")
+        self.assertEqual(rep["jobs"][0]["frequency"], 1)
+        self.assertGreaterEqual(page_text(document).count("Paused"), 2)  # row and timeline legend
+
     def test_month_uses_day_by_day_bars_on_one_page(self):
         self._jobs(4)
         _rep, document = self._render(date(2026, 10, 12), DAY)       # 30 days
         self.assert_one_a4_page(document)
-        self.assertIn("Each bar shows one day's shift hours (09:00–18:00).", page_text(document))
+        self.assertIn("Timeline shows 09:00-18:00 shift. Notes cover full day.", page_text(document))
 
     def test_section_titles_match_the_page(self):
         page = (Path(__file__).resolve().parent.parent / "customer_ui" / "index.html").read_text(encoding="utf-8")

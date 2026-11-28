@@ -473,6 +473,35 @@ def device_status(device_id: str, *, now: datetime | None = None) -> dict[str, s
     return {"state": state_name or "unknown", "last_seen": iso_utc(timestamp)}
 
 
+def live_device_status(device_id: str, *, now: datetime | None = None) -> dict[str, Any]:
+    """Use a fresh MQTT snapshot, otherwise return the established DB state."""
+    now_utc = _as_utc(now or datetime.now(timezone.utc))
+    live = state.get_machine_status(device_id)
+    received = parse_server_timestamp(live.get("ts"))
+    if received is not None and (now_utc - received).total_seconds() <= config.MQTT_STATUS_FRESHNESS_S:
+        return {
+            "status": {"state": live.get("status", "unknown"), "last_seen": iso_utc(received)},
+            "progress": live.get("progress"),
+            "ts": iso_utc(received),
+            "status_source": "mqtt",
+        }
+    fallback = device_status(device_id, now=now_utc)
+    return {
+        "status": fallback,
+        "progress": None,
+        "ts": fallback["last_seen"],
+        "status_source": "db_fallback",
+    }
+
+
+def seed_machine_status(device_id: str) -> None:
+    """Prime memory from telemetry without presenting the seed as live MQTT."""
+    fallback = device_status(device_id)
+    timestamp = parse_server_timestamp(fallback["last_seen"])
+    if timestamp is not None:
+        state.update_machine_status(device_id, status=fallback["state"], source="db_seed", observed_at=timestamp)
+
+
 def loaded_file(device_id: str) -> str | None:
     del device_id
     values = _state_change_values("current_file")
@@ -488,18 +517,20 @@ def overview(device_id: str, window: str, *, now: datetime | None = None) -> dic
     with _CACHE_LOCK:
         cached = _CACHE.get(key)
         if cached and monotonic_now - cached[0] < config.POLL_CACHE_TTL_S:
-            return copy.deepcopy(cached[1])
+            data = copy.deepcopy(cached[1])
+            data.update(live_device_status(device_id, now=now))
+            return data
     now_utc = _as_utc(now or datetime.now(timezone.utc))
     data = {
         "server_time": iso_utc(now_utc),
         "device_id": device_id,
         "machine_label": os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or device_id,
-        "status": device_status(device_id, now=now_utc),
         "loaded_file": loaded_file(device_id),
         "machine_hours": _machine_hours_from_odometer(),
         "machine_hours_scope": "server",
         "jobs": job_summary(window, now=now_utc),
     }
+    data.update(live_device_status(device_id, now=now_utc))
     with _CACHE_LOCK:
         _CACHE[key] = (monotonic_now, copy.deepcopy(data))
     return data

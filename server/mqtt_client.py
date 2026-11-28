@@ -12,6 +12,8 @@ import threading
 import time
 import paho.mqtt.client as mqtt
 
+from server.customer_config import MQTT_STATUS_FRESHNESS_S
+
 from server.db import (
     close_session,
     create_session,
@@ -165,6 +167,12 @@ def on_message(client, userdata, msg):
                     print(f"[RMC] Ignored out-of-order state: device={device_id} "
                           f"seq={data.get('seq')} current={updated.get('seq')}")
                     return
+                state.update_machine_status(
+                    device_id,
+                    status=updated.get("job_state"),
+                    progress=updated.get("progress"),
+                    source="rmc",
+                )
                 _broadcast({
                     "type": "rmc_state",
                     "device_id": device_id,
@@ -319,6 +327,16 @@ def on_message(client, userdata, msg):
             for key, value in data.items():
                 state.update_parameter(device_id, key, value)
             state.update_parameter(device_id, "_session_id", session_id)
+            # Runtime is the non-RMC live source.  Only fields actually sent by
+            # UFAMeasy are promoted; absent status/progress never get invented.
+            if "execution_state" in data or "progress_pct" in data:
+                state.update_machine_status(
+                    device_id,
+                    status=data.get("execution_state"),
+                    progress=data.get("progress_pct"),
+                    source="runtime",
+                    preserve_fresh_source_for_s=MQTT_STATUS_FRESHNESS_S,
+                )
 
             # Runtime messages contain only fast-changing values.  Persist the
             # merged state so replay retains the machine/config values too.

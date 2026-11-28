@@ -45,7 +45,7 @@ def parse_period(from_value: str | None, to_value: str | None, *, today: date) -
         raise InvalidPeriod("dates must be YYYY-MM-DD") from None
     if end < start:
         raise InvalidPeriod("the end date is before the start date")
-    if (end - start).days + 1 > config.REPORT_MAX_DAYS:
+    if (end - start).days + 1 > config.report_max_days():
         raise InvalidPeriod("the period is too long")
     if start.year < 2000 or end > today + timedelta(days=1):
         raise InvalidPeriod("the period is outside the available data")
@@ -216,15 +216,35 @@ def usage_report(device_id: str, start_day: date, end_day: date, *, now: datetim
 
     totals = _seconds_by_state(intervals, period_start, observed_end)
 
-    # Jobs that started in the period
+    # Job history is one row per file. Each row uses the newest attempt's
+    # details and aggregates the selected period's frequency and completed run
+    # time for that file.
     period_runs = [run for run in runs if period_start <= run["started_at"] < period_end]
     period_runs.sort(key=lambda run: run["started_at"], reverse=True)
     available: dict[str, bool] = {}
+    job_groups: dict[str, dict[str, Any]] = {}
+    for run in period_runs:
+        display = stats._history_display_name(run["file_name"])
+        group = job_groups.setdefault(display.casefold(), {
+            "display_name": display,
+            "file_name": run["file_name"] if display != "No file name" else "",
+            "latest": run,
+            "frequency": 0,
+            "total_run_seconds": 0.0,
+        })
+        group["frequency"] += 1
+        group["total_run_seconds"] += run["run_seconds"] or 0.0
+
     jobs = []
-    for run in period_runs[: config.REPORT_MAX_JOBS]:
+    for group in list(job_groups.values())[: config.REPORT_MAX_JOBS]:
+        run = group["latest"]
         view = _job_view(run, show_operator, available)
+        view["frequency"] = group["frequency"]
+        view["total_run_seconds"] = round(group["total_run_seconds"])
         if run is running_run:
-            view["result"] = "running"
+            # An open job remains active while the controller is paused. Keep
+            # this history row aligned with the live-state banner.
+            view["result"] = current_state
         elif run["status"] == "open":
             view["result"] = "unrecorded"
         jobs.append(view)
@@ -293,6 +313,7 @@ def usage_report(device_id: str, start_day: date, end_day: date, *, now: datetim
         "machine_label": config.machine_label(device_id),
         "timezone": config.TELEMETRY_TZ,
         "period": {"from": start_day.isoformat(), "to": end_day.isoformat(), "days": len(days)},
+        "max_period_days": config.report_max_days(),
         "shift": {"start": _hhmm(shift_start), "end": _hhmm(shift_end)},
         "operator_visible": show_operator,
         "running_now": running_now,
@@ -305,7 +326,9 @@ def usage_report(device_id: str, start_day: date, end_day: date, *, now: datetim
         "jobs_summary": summary,
         "days": days,
         "jobs": jobs,
-        "jobs_truncated": len(period_runs) > len(jobs),
+        "job_file_count": len(job_groups),
+        "job_total_run_seconds": round(sum(group["total_run_seconds"] for group in job_groups.values())),
+        "jobs_truncated": len(job_groups) > len(jobs),
         "files": files,
         "signins": ufameasy_signins(period_start, period_end, show_operator),
     }
@@ -354,6 +377,7 @@ _RESULT_LABELS = {
     "aborted": "Stopped early",
     "failed": "Stopped by fault",
     "running": "Running",
+    "paused": "Paused",
     "unrecorded": "No end recorded",
     "open": "No end recorded",
 }
@@ -370,19 +394,20 @@ def jobs_csv(report: dict[str, Any]) -> Iterator[str]:
         buffer.truncate(0)
         return value
 
-    header = ["date", "start_ist", "end_ist", "run_minutes", "file", "result", "reason"]
+    header = ["latest_date", "latest_start_ist", "latest_end_ist", "total_run_minutes", "file", "frequency", "latest_result", "latest_reason"]
     if report["operator_visible"]:
-        header.insert(1, "operator")
+        header.insert(1, "latest_operator")
     writer.writerow(header)
     yield flush()
     for job in report["jobs"]:
-        run_seconds = job.get("run_seconds")
+        run_seconds = job.get("total_run_seconds")
         row = [
             _format_local(job["started_at"], "%Y-%m-%d"),
             _format_local(job["started_at"], "%H:%M"),
             _format_local(job["ended_at"], "%H:%M"),
             f"{run_seconds / 60:.1f}" if isinstance(run_seconds, (int, float)) else "",
             job["display_name"],
+            job.get("frequency") or "",
             _RESULT_LABELS.get(job["result"], job["result"]),
             job["reason"],
         ]
