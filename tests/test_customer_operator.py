@@ -174,17 +174,17 @@ class CustomerOperatorTests(unittest.TestCase):
             "line (2) lead (Maintenance)": "line (2) lead",
             "dave": "dave",
             "  eve   (Master) ": "eve",
-            "Unknown (Operator)": "Unknown",   # before login: names nobody
-            "system": "Unknown",               # workbench fallback without RBAC
-            "": "Unknown",
+            "Unknown (Operator)": "—",   # "Unknown" is in the empty-name set
+            "system": "—",               # workbench fallback without RBAC
+            "": "—",
         }
         for raw, expected in cases.items():
             with self.subTest(user=raw):
                 self.assertEqual(customer_stats._job_operator({"user": raw}), expected)
 
     def test_operator_is_unknown_when_nothing_is_reported(self):
-        self.assertEqual(customer_stats._job_operator({}, {}), "Unknown")
-        self.assertEqual(customer_stats._job_operator({"user": 42, "operator": None}), "Unknown")
+        self.assertEqual(customer_stats._job_operator({}, {}), "—")
+        self.assertEqual(customer_stats._job_operator({"user": 42, "operator": None}), "—")
 
     def test_operator_is_cleaned_and_capped(self):
         name = customer_stats._job_operator({"operator": "ann\x00\x1b[31m  lee" + "x" * 100})
@@ -249,7 +249,7 @@ class CustomerOperatorTests(unittest.TestCase):
         self._job(10, "started", session_id="s3")       # no end: still active
 
         attempts = self._attempts()
-        self.assertEqual([(s, f, o) for _t, s, f, o in attempts], [("stopped", "", "Unknown")])
+        self.assertEqual([(s, f, o) for _t, s, f, o in attempts], [("stopped", "", "—")])
         self.assertTrue(customer_stats._has_active_job())
         summary = customer_stats.job_summary("24h", now=NOW)
         self.assertEqual((summary["count"], summary["stopped"], summary["failed"]), (1, 1, 0))
@@ -270,7 +270,42 @@ class CustomerOperatorTests(unittest.TestCase):
 
         files = self._history()["files"]
         self.assertEqual(files[0]["display_name"], "legacy.gcode")
-        self.assertEqual(files[0]["last_operator"], "Unknown")
+        self.assertEqual(files[0]["last_operator"], "—")
+
+
+    # -- new operator-resolution tests (task: operator per job) ----------------
+
+    def test_new_operator_present_on_start_names_the_job(self):
+        """Explicit ``operator`` field on the start event names the job."""
+        self._job(30, "started", gcode_file="part.gcode", operator="diana")
+        self._job(10, "completed", gcode_file="part.gcode")
+        self.assertEqual(self._attempts()[0][3], "diana")
+
+    def test_new_user_role_suffix_stripped_as_operator(self):
+        """When only ``user`` is present its trailing role suffix is stripped."""
+        self._job(30, "started", gcode_file="part.gcode", user="henry (Operator)")
+        self._job(10, "completed", gcode_file="part.gcode")
+        self.assertEqual(self._attempts()[0][3], "henry")
+
+    def test_new_master_user_gives_dash(self):
+        """``user`` of ``'master (Master)'`` resolves to empty and displays as ``'—'``."""
+        self._job(30, "started", gcode_file="part.gcode", user="master (Master)")
+        self._job(10, "completed", gcode_file="part.gcode")
+        self.assertEqual(self._attempts()[0][3], "—")
+
+    def test_new_job_paired_across_pause_resume(self):
+        """Pause and resume events do not break job pairing or lose the operator."""
+        self._job(60, "started", job_id="j1", gcode_file="run.gcode", operator="ivan")
+        self._job(45, "paused", job_id="j1", gcode_file="run.gcode")
+        self._job(30, "resumed", job_id="j1", gcode_file="run.gcode")
+        self._job(10, "completed", job_id="j1", gcode_file="run.gcode")
+
+        attempts = self._attempts()
+        self.assertEqual(len(attempts), 1)
+        _t, status, file_name, operator = attempts[0]
+        self.assertEqual(status, "completed")
+        self.assertEqual(file_name, "run.gcode")
+        self.assertEqual(operator, "ivan")
 
 
 if __name__ == "__main__":

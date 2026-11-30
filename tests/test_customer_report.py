@@ -217,7 +217,7 @@ class UsageReportTests(unittest.TestCase):
         run = self._report(now=now)["running_now"]
         self.assertEqual((run["display_name"], run["state"], run["seconds_so_far"]), ("live.gcode", "running", 37 * 60))
         self.assertEqual((run["progress_pct"], run["total_lines"], run["approx_line"]), (50.0, 200, 100))
-        self.assertNotIn("operator", run)
+        self.assertEqual(run["operator"], "bob")
         self.assertEqual(self._report(now=now)["jobs"][0]["result"], "running")
 
         os.environ["CUSTOMER_SHOW_OPERATOR"] = "1"
@@ -246,17 +246,44 @@ class UsageReportTests(unittest.TestCase):
         self.assertEqual(rep["jobs"][0]["result"], "unrecorded")
 
     def test_operator_only_in_jobs_when_flag_on(self):
-        self._job(ist(DAY, "10:00"), "started", gcode_file="a.gcode", user="carol (Supervisor)")
+        self._job(ist(DAY, "10:00"), "started", gcode_file="a.gcode", user="master (Master)")
         self._job(ist(DAY, "10:30"), "completed", gcode_file="a.gcode")
         rep = self._report()
         self.assertFalse(rep["operator_visible"])
         self.assertNotIn("operator", rep["jobs"][0])
-        self.assertNotIn("carol", json.dumps(rep))
 
         os.environ["CUSTOMER_SHOW_OPERATOR"] = "1"
         rep = self._report()
         self.assertTrue(rep["operator_visible"])
-        self.assertEqual(rep["jobs"][0]["operator"], "carol")
+        self.assertEqual(rep["jobs"][0]["operator"], "—")
+
+    def test_report_operator_visible_when_non_empty_and_dash_for_master_only(self):
+        self._conn(ist(DAY, "09:00"), "connected")
+        self._job(ist(DAY, "10:00"), "started", gcode_file="lavanya.gcode", operator="Lavanya", user="master (Master)")
+        self._state(ist(DAY, "10:00"), "running")
+        self._state(ist(DAY, "10:30"), "idle")
+        self._job(ist(DAY, "10:30"), "completed", gcode_file="lavanya.gcode")
+
+        rep = self._report()
+        self.assertTrue(rep["operator_visible"])
+        self.assertEqual(rep["jobs"][0]["operator"], "Lavanya")
+        running_segments = [s for s in rep["days"][0]["segments"] if s["state"] == "running"]
+        self.assertTrue(running_segments)
+        self.assertEqual(running_segments[0]["operator"], "Lavanya")
+        self.assertIn("Lavanya", json.dumps(rep))
+
+    def test_report_period_with_only_master_jobs_gives_dash(self):
+        self._conn(ist(DAY, "09:00"), "connected")
+        self._job(ist(DAY, "10:00"), "started", gcode_file="m.gcode", user="master (Master)")
+        self._state(ist(DAY, "10:00"), "running")
+        now = ist(DAY, "10:15")
+
+        rep = self._report(now=now)
+        self.assertFalse(rep["operator_visible"])
+        self.assertEqual(rep["running_now"]["operator"], "—")
+        running_segments = [s for s in rep["days"][0]["segments"] if s["state"] == "running"]
+        self.assertTrue(running_segments)
+        self.assertEqual(running_segments[0]["operator"], "—")
 
     # -- UFAMeasy sign-ins ----------------------------------------------------------------
 
@@ -283,19 +310,20 @@ class UsageReportTests(unittest.TestCase):
     # -- CSV --------------------------------------------------------------------------
 
     def test_jobs_csv_columns_and_formula_guard(self):
-        self._job(ist(DAY, "10:00"), "started", gcode_file="=cmd.gcode", user="carol (Supervisor)")
+        self._job(ist(DAY, "10:00"), "started", gcode_file="=cmd.gcode", user="master (Master)")
         self._job(ist(DAY, "10:30"), "failed", gcode_file="=cmd.gcode", elapsed_seconds=1500.0, error_message="Emergency stop active")
 
         text = "".join(report.jobs_csv(self._report()))
         lines = text.strip().splitlines()
         self.assertEqual(lines[0], "latest_date,latest_start_ist,latest_end_ist,total_run_minutes,file,frequency,latest_result,latest_reason")
         self.assertEqual(lines[1], "2026-11-10,10:00,10:30,25.0,'=cmd.gcode,1,Stopped by fault,Emergency stop active")
-        self.assertNotIn("carol", text)
 
-        os.environ["CUSTOMER_SHOW_OPERATOR"] = "1"
+        self._job(ist(DAY, "11:00"), "started", gcode_file="=cmd2.gcode", user="carol (Supervisor)")
+        self._job(ist(DAY, "11:30"), "completed", gcode_file="=cmd2.gcode", elapsed_seconds=600.0)
         lines = "".join(report.jobs_csv(self._report())).strip().splitlines()
         self.assertEqual(lines[0], "latest_date,latest_operator,latest_start_ist,latest_end_ist,total_run_minutes,file,frequency,latest_result,latest_reason")
-        self.assertTrue(lines[1].startswith("2026-11-10,carol,10:00,"))
+        self.assertTrue(lines[1].startswith("2026-11-10,carol,11:00,"))
+        self.assertTrue(lines[2].startswith("2026-11-10,—,10:00,"))
 
     # -- period -----------------------------------------------------------------------
 

@@ -221,7 +221,8 @@ async function loadReport({ quiet = false } = {}) {
 
 function scheduleRefresh() {
   clearTimeout(R.timer);
-  // Only a period that includes today changes while you watch it.
+  // Only a period that includes today changes while you watch it, and skip background tabs.
+  if (document.hidden) return;
   if (R.to >= todayIso()) R.timer = setTimeout(() => loadReport({ quiet: true }), R.missed ? 60000 : 30000);
 }
 
@@ -241,7 +242,7 @@ function renderReport(d) {
   renderJobs(d);
 }
 
-function operatorName(name) { return typeof name === "string" && name && name !== "Unknown" ? name : null; }
+function operatorName(name) { return typeof name === "string" && name && name !== "—" ? name : null; }
 
 function renderRunning(d) {
   const run = d.running_now, card = $("runningNow");
@@ -264,7 +265,7 @@ function renderRunning(d) {
   setText("runningLine", line);
   const op = $("runningOperator"), name = operatorName(run.operator);
   clear(op);
-  op.append("Operator: ", el("span", name ? { text: name } : { class: "not-recorded", text: "Not recorded" }));
+  op.append("Operator: ", el("span", name ? { text: name } : { class: "not-recorded", text: "—" }));
 }
 
 // Jobs started = completed + stopped early + machine faults + not finished.
@@ -475,7 +476,7 @@ function renderJobs(d) {
       jobCell("Frequency", { class: "nowrap", text: fmtNumber.format(job.frequency) }),
       jobCell("Latest start", { class: "nowrap", text: fmtDateTime(start) }),
       job.ended_at ? jobCell("Latest end", { class: "nowrap", text: fmtDateTime(new Date(job.ended_at)) }) : mutedCell("—", "nowrap", "Latest end"),
-      operator ? jobCell("Operator", { class: "cell-clip", text: operator, title: operator }) : mutedCell("Not recorded", "", "Operator"),
+      operator ? jobCell("Operator", { class: "cell-clip", text: operator, title: operator }) : mutedCell("—", "", "Operator"),
       jobCell("Total run time", { class: "nowrap", text: duration(job.total_run_seconds) }),
       jobCell("Latest result", {}, el("span", { class: `result ${cls}`, text: label })),
       reason ? jobCell("Latest reason", { class: "cell-clip", text: reason, title: reason }) : mutedCell(reason === null ? "Not recorded" : "—", "", "Latest reason"),
@@ -544,7 +545,7 @@ async function viewFile(name, trigger) {
 }
 
 // ---------------------------------------------------------------- logs page
-const L = { range: "week", severity: "", cursor: null };
+const L = { range: "week", severity: "", cursor: null, seq: 0, abort: null };
 const fmtLogTime = { format: fmtDateTime };   // "17 Nov 2026, 14:19"
 
 function istValue(value, endOfDay = false) {
@@ -568,13 +569,18 @@ function customLogsValid() { const f = $("logsFrom").value, t = $("logsTo").valu
 
 async function loadLogs(append = false) {
   if (currentPage() !== "logs") return;
+  if (L.abort) L.abort.abort();
+  const seq = ++L.seq, controller = new AbortController();
+  L.abort = controller;
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
   logsError();
   updateLogsDownload();
   try {
-    const response = await request(`${api("logs")}?${logParams(append ? L.cursor : "")}`);
-    if (needsLogin(response)) return;
+    const response = await request(`${api("logs")}?${logParams(append ? L.cursor : "")}`, { signal: controller.signal });
+    if (seq !== L.seq || needsLogin(response)) return;
     if (!response.ok) throw new Error();
     const rows = await response.json();
+    if (seq !== L.seq) return;
     L.cursor = response.headers.get("X-Next-Cursor");
     const body = $("logsBody");
     if (!append) clear(body);
@@ -589,7 +595,11 @@ async function loadLogs(append = false) {
     setText("logsState", `${body.children.length} events`);
     $("loadMore").hidden = !L.cursor;
   } catch {
+    if (seq !== L.seq) return;
     logsError("Could not load logs. Try again.");
+  } finally {
+    clearTimeout(timeoutId);
+    if (seq === L.seq) L.abort = null;
   }
 }
 
@@ -608,25 +618,81 @@ function route() {
 }
 
 let lastLive = 0, liveTimer = null;
+function applyLiveStatus(statusState, loadedFile, lastSeen) {
+  const st = typeof statusState === "string" ? statusState.trim().toLowerCase() : "";
+  const active = st === "running" || st === "printing" || st === "paused";
+  const card = $("runningNow");
+  if (card) {
+    card.hidden = !active;
+    if (active) {
+      const paused = st === "paused";
+      card.classList.toggle("is-paused", paused);
+      const pill = $("runningState");
+      pill.className = `pill ${paused ? "pill-paused" : "pill-running"}`;
+      pill.textContent = paused ? "Paused now" : "Running now";
+      if (typeof loadedFile === "string" && loadedFile.trim()) setText("runningFile", loadedFile.trim());
+      else if (!$("runningFile").textContent) setText("runningFile", "File not recorded");
+      if (R.data && R.data.running_now) R.data.running_now.state = paused ? "paused" : "running";
+    } else if (R.data) {
+      R.data.running_now = null;
+    }
+  }
+  if (lastSeen) {
+    const parsed = new Date(lastSeen);
+    if (Number.isFinite(parsed.getTime())) setText("freshness", `Last updated ${fmtTime.format(parsed)} IST`);
+  }
+}
+async function refreshOverviewOnce() {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await request(api("overview"), { signal: controller.signal });
+    if (needsLogin(response) || !response.ok) return;
+    const data = await response.json();
+    applyLiveStatus(data.status && data.status.state, data.loaded_file, (data.status && data.status.last_seen) || data.server_time);
+  } catch { /* ignore transient reconnect fetch errors */ } finally {
+    clearTimeout(timeoutId);
+  }
+}
 function onTelemetryUpdate() {
-  // Debounced: a busy machine writes many events; refresh at most every 10 s.
+  // Debounced: a busy machine writes many events; refresh report/history at most every 10 s.
   if (liveTimer) return;
   const wait = Math.max(0, 10000 - (Date.now() - lastLive));
   liveTimer = setTimeout(() => {
     liveTimer = null;
     lastLive = Date.now();
-    if (currentPage() === "report" && R.to >= todayIso()) loadReport({ quiet: true });
+    if (!document.hidden && currentPage() === "report" && R.to >= todayIso()) loadReport({ quiet: true });
   }, wait);
+}
+let wsBackoffMs = 2000, wsTimer = null, wsReconnect = false;
+function scheduleReconnect() {
+  if (wsTimer) return;
+  wsReconnect = true;
+  const delay = wsBackoffMs + Math.random() * 3000;
+  wsBackoffMs = Math.min(60000, wsBackoffMs * 2);
+  wsTimer = setTimeout(() => { wsTimer = null; connectLive(); }, delay);
 }
 function connectLive() {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   try {
     const socket = new WebSocket(`${scheme}://${location.host}/ws`);
-    socket.onmessage = (event) => { try { if (JSON.parse(event.data).type === "customer_telemetry_update") onTelemetryUpdate(); } catch { /* ignore */ } };
-    socket.onclose = () => setTimeout(connectLive, 5000);
+    socket.onopen = () => {
+      wsBackoffMs = 2000;
+      if (wsReconnect) { wsReconnect = false; refreshOverviewOnce(); }
+    };
+    socket.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === "customer_telemetry_update") {
+          applyLiveStatus(msg.status, msg.loaded_file, msg.last_seen);
+          onTelemetryUpdate();
+        }
+      } catch { /* ignore */ }
+    };
+    socket.onclose = () => scheduleReconnect();
     socket.onerror = () => socket.close();
   } catch {
-    setTimeout(connectLive, 5000);
+    scheduleReconnect();
   }
 }
 
@@ -676,5 +742,9 @@ setPressed("periodButtons", "period", R.period);
 setPressed("rangeButtons", "logRange", L.range);
 setPressed("eventButtons", "severity", L.severity);
 addEventListener("hashchange", route);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { clearTimeout(R.timer); return; }
+  if (currentPage() === "report" && R.to >= todayIso()) loadReport({ quiet: true });
+});
 connectLive();
 route();

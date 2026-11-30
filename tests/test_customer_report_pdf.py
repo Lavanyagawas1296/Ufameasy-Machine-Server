@@ -75,14 +75,14 @@ class UsageReportPdfTests(unittest.TestCase):
         conn.close()
         self.next_id += 1
 
-    def _jobs(self, count, *, results=("completed",)):
+    def _jobs(self, count, *, results=("completed",), operator="asha"):
         start = datetime(DAY.year, DAY.month, DAY.day, 9, 0, tzinfo=IST)
         self._event(start - timedelta(minutes=5), "MachineConnectionEvent", {"state": "connected"})
         for index in range(count):
             begin = start + timedelta(minutes=8 * index)
             result = results[index % len(results)]
             job = {"job_id": f"j{index}", "gcode_file": f"part_{index}.gcode"}
-            self._event(begin, "PrintJobEvent", {"status": "started", "operator": "asha", **job})
+            self._event(begin, "PrintJobEvent", {"status": "started", "operator": operator, **job})
             self._event(begin, "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "running"})
             end = {"status": result, "elapsed_seconds": 300.0, **job}
             if result == "failed":
@@ -147,11 +147,11 @@ class UsageReportPdfTests(unittest.TestCase):
         self.assertEqual(ops.count(b"\nf"), 4)                 # four filled shapes
 
     def test_operator_not_recorded_when_server_sends_none(self):
-        self._jobs(1)
+        self._jobs(1, operator="")
         rep = report.usage_report("device_001", DAY, DAY, now=NOW)
-        self.assertNotIn("operator", rep["jobs"][0])        # CUSTOMER_SHOW_OPERATOR is off
+        self.assertNotIn("operator", rep["jobs"][0])        # no non-empty operator and CUSTOMER_SHOW_OPERATOR is off
         text = page_text(pdf.render(rep))
-        self.assertIn("Not recor", text)  # column truncated at 9pt; full value is "Not recorded"
+        self.assertIn("—", text)   # empty operator displays as em-dash
         self.assertNotIn("asha", text)
 
     def test_jobs_run_equals_completed_plus_stopped_plus_faults(self):

@@ -11,6 +11,7 @@ import logging
 import os
 import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
@@ -110,38 +111,65 @@ _docs_enabled = not CUSTOMER_MODE and os.getenv("UFAMEASY_DOCS") == "1"
 
 
 _raw_manager_broadcast = manager.broadcast
+_last_customer_ws_state: tuple[str | None, Any, Any] | None = None
 
 
-def _customer_ws_payload() -> dict[str, str]:
+def _customer_ws_payload() -> dict[str, Any]:
     from server import customer_config as config
+    from server import customer_stats
 
-    if config.CUSTOMER_DEVICE_ID:
-        return {
-            "type": "customer_telemetry_update",
-            "device_id": config.CUSTOMER_DEVICE_ID,
-        }
-    return {"type": "customer_telemetry_update"}
+    return customer_stats.customer_ws_status(config.CUSTOMER_DEVICE_ID)
+
+
+def _customer_state_key(payload: dict[str, Any]) -> tuple[str | None, Any, Any]:
+    return (payload.get("device_id"), payload.get("status"), payload.get("loaded_file"))
 
 
 async def _customer_filtered_broadcast(data: dict) -> None:
+    global _last_customer_ws_state
     if not CUSTOMER_MODE:
         await _raw_manager_broadcast(data)
         return
     from server import customer_config as config
 
-    if not isinstance(data, dict) or data.get("type") != "customer_telemetry_update":
+    if not isinstance(data, dict):
         return
+    msg_type = data.get("type")
     device_id = data.get("device_id")
-    if device_id is not None and device_id != config.CUSTOMER_DEVICE_ID:
+    if msg_type == "customer_telemetry_update":
+        if device_id is not None and device_id != config.CUSTOMER_DEVICE_ID:
+            return
+        payload = await asyncio.to_thread(_customer_ws_payload)
+        _last_customer_ws_state = _customer_state_key(payload)
+        await _raw_manager_broadcast(payload)
         return
-    await _raw_manager_broadcast(_customer_ws_payload())
+
+    # Immediately push live state transitions (e.g. Paused -> Running) for the customer device
+    # without leaking any other device or non-customer rmc/session payloads.
+    is_state_change = (
+        msg_type in {"rmc_state", "file_update"}
+        or (
+            msg_type == "runtime_update"
+            and isinstance(data.get("data"), dict)
+            and ("execution_state" in data["data"] or "current_file" in data["data"])
+        )
+    )
+    if not is_state_change or not config.CUSTOMER_DEVICE_ID or device_id != config.CUSTOMER_DEVICE_ID:
+        return
+    payload = await asyncio.to_thread(_customer_ws_payload)
+    state_key = _customer_state_key(payload)
+    if state_key == _last_customer_ws_state:
+        return
+    _last_customer_ws_state = state_key
+    await _raw_manager_broadcast(payload)
 
 
 manager.broadcast = _customer_filtered_broadcast
 
 
 async def _customer_telemetry_notifications() -> None:
-    """Push a small signal whenever UFAMeasy appends a telemetry event."""
+    """Push a small signal whenever UFAMeasy appends a telemetry event or state changes."""
+    global _last_customer_ws_state
     from server import customer_stats
 
     last_event_id: int | None = None
@@ -149,7 +177,15 @@ async def _customer_telemetry_notifications() -> None:
         try:
             latest = await asyncio.to_thread(customer_stats.latest_telemetry_event_id)
             if last_event_id is not None and latest is not None and latest > last_event_id:
-                await manager.broadcast(_customer_ws_payload())
+                await manager.broadcast({"type": "customer_telemetry_update"})
+            else:
+                payload = await asyncio.to_thread(_customer_ws_payload)
+                state_key = _customer_state_key(payload)
+                if _last_customer_ws_state is not None and state_key != _last_customer_ws_state:
+                    _last_customer_ws_state = state_key
+                    await _raw_manager_broadcast(payload)
+                elif _last_customer_ws_state is None:
+                    _last_customer_ws_state = state_key
             if latest is not None:
                 last_event_id = latest
         except Exception:
@@ -501,7 +537,8 @@ async def websocket_endpoint(websocket: WebSocket):
     await asyncio.sleep(0.1)
     try:
         if CUSTOMER_MODE:
-            await websocket.send_text(json.dumps(_customer_ws_payload()))
+            payload = await asyncio.to_thread(_customer_ws_payload)
+            await websocket.send_text(json.dumps(payload))
         else:
             sessions_data = {}
             live_runtime = {}

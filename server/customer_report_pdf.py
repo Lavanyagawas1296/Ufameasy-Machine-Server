@@ -628,7 +628,7 @@ def _jobs(c: _Canvas, report: dict[str, Any], top: float, tz) -> float:
             (str(frequency) if frequency is not None else "—", frequency is None),
             (f"{started:%d %b %H:%M}", False),
             (f"{ended.astimezone(tz):%d %b %H:%M}" if ended else "—", ended is None),
-            (operator or "Not recorded", operator is None),
+            (operator or "—", operator is None),
             (fmt_duration(job.get("total_run_seconds")), False),
         )
         baseline = y + 4.5

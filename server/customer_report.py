@@ -155,10 +155,29 @@ def _job_view(run: dict[str, Any], show_operator: bool, available: dict[str, boo
     return view
 
 
+def _segment_operator(
+    lo: datetime,
+    hi: datetime,
+    state_name: str,
+    runs: list[dict[str, Any]],
+    observed_end: datetime,
+) -> str:
+    """Operator of the job active during [lo, hi), or UNKNOWN_OPERATOR ('—')."""
+    if state_name not in {RUNNING, PAUSED}:
+        return stats.UNKNOWN_OPERATOR
+    matching = [
+        run for run in runs
+        if run["started_at"] < hi and (run["ended_at"] or observed_end) > lo
+    ]
+    if not matching:
+        return stats.UNKNOWN_OPERATOR
+    latest = max(matching, key=lambda run: run["started_at"])
+    return latest["operator"]
+
+
 def usage_report(device_id: str, start_day: date, end_day: date, *, now: datetime | None = None) -> dict[str, Any]:
     now_utc = stats._as_utc(now or datetime.now(timezone.utc))
     tz = stats._telemetry_timezone()
-    show_operator = config.show_operator()
     shift_start, shift_end = config.shift_window()
 
     period_start = datetime.combine(start_day, dtime.min, tzinfo=tz).astimezone(timezone.utc)
@@ -167,6 +186,10 @@ def usage_report(device_id: str, start_day: date, end_day: date, *, now: datetim
     intervals = state_intervals(period_start, max(period_start, observed_end))
 
     runs = stats._job_runs()
+    period_runs = [run for run in runs if period_start <= run["started_at"] < period_end]
+    show_operator = config.show_operator() or any(
+        run["operator"] != stats.UNKNOWN_OPERATOR for run in period_runs
+    )
     open_runs = [run for run in runs if run["status"] == "open"]
     current_state = intervals[-1][2] if intervals and observed_end == now_utc else None
     running_run = None
@@ -194,6 +217,7 @@ def usage_report(device_id: str, start_day: date, end_day: date, *, now: datetim
                 "width": round((hi - lo).total_seconds() / s_len, 5),
                 "from": stats.iso_utc(lo),
                 "to": stats.iso_utc(hi),
+                "operator": _segment_operator(lo, hi, name, runs, observed_end),
             })
         faults = [
             round((ended - s_start).total_seconds() / s_len, 5)
@@ -219,7 +243,6 @@ def usage_report(device_id: str, start_day: date, end_day: date, *, now: datetim
     # Job history is one row per file. Each row uses the newest attempt's
     # details and aggregates the selected period's frequency and completed run
     # time for that file.
-    period_runs = [run for run in runs if period_start <= run["started_at"] < period_end]
     period_runs.sort(key=lambda run: run["started_at"], reverse=True)
     available: dict[str, bool] = {}
     job_groups: dict[str, dict[str, Any]] = {}
@@ -303,9 +326,8 @@ def usage_report(device_id: str, start_day: date, end_day: date, *, now: datetim
             "progress_pct": progress,
             "total_lines": total_lines,
             "approx_line": round(progress * total_lines / 100) if progress is not None and total_lines else None,
+            "operator": running_run["operator"],
         }
-        if show_operator:
-            running_now["operator"] = running_run["operator"]
 
     return {
         "generated_at": stats.iso_utc(now_utc),
@@ -412,7 +434,7 @@ def jobs_csv(report: dict[str, Any]) -> Iterator[str]:
             job["reason"],
         ]
         if report["operator_visible"]:
-            row.insert(1, job.get("operator", ""))
+            row.insert(1, job.get("operator") or stats.UNKNOWN_OPERATOR)
         writer.writerow([_csv_safe(value) for value in row])
         yield flush()
 

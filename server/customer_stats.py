@@ -284,9 +284,10 @@ def _connection_state_values() -> list[tuple[datetime, int, str]]:
 # "failed" = the workbench ended the job itself (E-stop, lost controller, start failure).
 _JOB_END_STATUSES = frozenset({"stopped", "completed", "aborted", "failed"})
 _JOB_FILE_KEYS = ("gcode_file", "file_name", "current_file", "file")
-UNKNOWN_OPERATOR = "Unknown"
+UNKNOWN_OPERATOR = "—"
 # Legacy `user` values that name no person (workbench fallbacks before/without login).
-_NO_OPERATOR_VALUES = frozenset({"", "unknown", "system"})
+# "master" is the DEV bypass account; it names nobody real.
+_NO_OPERATOR_VALUES = frozenset({"", "unknown", "system", "master"})
 _MAX_OPERATOR_LEN = 64
 
 
@@ -316,20 +317,29 @@ def _clean_operator(value: object) -> str | None:
 
 
 def _legacy_user_name(value: object) -> str | None:
-    """Name part of the workbench's legacy ``user`` field, "name (Role)"."""
+    """Name part of the workbench's legacy ``user`` field, strip trailing role suffix.
+
+    Strips a trailing ``\\s*\\([^)]*\\)$`` group (e.g. `` (Operator)``) so that
+    ``"alice (Operator)"`` becomes ``"alice"``.  ``"master (Master)"`` → ``"master"``
+    which is in ``_NO_OPERATOR_VALUES`` and therefore returns ``None``.
+    """
     if not isinstance(value, str):
         return None
-    text = value.strip()
-    if text.endswith(")") and " (" in text:
-        text = text.rsplit(" (", 1)[0]
+    text = re.sub(r'\s*\([^)]*\)$', '', value.strip())
     return _clean_operator(text)
 
 
 def _job_operator(*payloads: dict[str, Any]) -> str:
-    """Operator of a job: ``operator`` (frozen at Start), else legacy ``user``, else Unknown.
+    """Operator of a job: ``operator`` (frozen at Start), else legacy ``user``, else ``"—"``.
 
     Pass the start event first: the person who pressed Start owns the job, even
     if someone else is logged in when it ends.
+
+    Resolution order (first non-empty value wins):
+    1. ``operator`` field of each payload (checked first payload first).
+    2. ``user`` field with trailing role suffix stripped via ``\\s*\\([^)]*\\)$``.
+    Values that are ``""``, ``"master"``, or ``"Unknown"`` (case-insensitive)
+    are treated as empty.  Returns ``"—"`` when nothing resolves.
     """
     for payload in payloads:
         name = _clean_operator(payload.get("operator"))
@@ -425,7 +435,7 @@ def _job_runs() -> list[dict[str, Any]]:
                 ended_at=timestamp,
                 status=status,
                 file_name=_real_file_name(run["_reported_file"], payload, start_payload),
-                operator=_job_operator(start_payload, payload),
+                operator=_job_operator(start_payload),
                 run_seconds=elapsed if elapsed is not None else max(0.0, (timestamp - run["started_at"]).total_seconds()),
                 reason=_job_reason(status, payload),
             )
@@ -582,6 +592,35 @@ def loaded_file(device_id: str) -> str | None:
     return file_basename(value) if isinstance(value, str) and value.strip() else None
 
 
+def customer_ws_status(device_id: str | None) -> dict[str, Any]:
+    """Build the single-device live status payload for customer /ws messages."""
+    if not device_id:
+        return {"type": "customer_telemetry_update"}
+    try:
+        live = live_device_status(device_id)
+        status_info = live.get("status") or {}
+        status_state = status_info.get("state") or "unknown"
+        last_seen = status_info.get("last_seen") or live.get("ts")
+    except CustomerDataError:
+        status_state = "unknown"
+        last_seen = None
+    current_file = state.get_parameters(device_id).get("current_file")
+    if isinstance(current_file, str) and current_file.strip() and current_file.strip().lower() != "unknown":
+        file_name: str | None = file_basename(current_file)
+    else:
+        try:
+            file_name = cached_query(device_id, "loaded_file", (), lambda: loaded_file(device_id))
+        except CustomerDataError:
+            file_name = None
+    return {
+        "type": "customer_telemetry_update",
+        "device_id": device_id,
+        "status": status_state,
+        "loaded_file": file_name,
+        "last_seen": last_seen,
+    }
+
+
 def overview(device_id: str, window: str, *, now: datetime | None = None) -> dict[str, Any]:
     params = (window,) if now is None else (window, iso_utc(_as_utc(now)))
 
@@ -600,7 +639,7 @@ def overview(device_id: str, window: str, *, now: datetime | None = None) -> dic
         return result
 
     data = cached_query(device_id, "overview", params, _compute)
-    # Refresh in-memory MQTT status on cache hits without triggering DB scans.
+    # Always overlay fresh in-memory MQTT status (e.g. Paused -> Running) without DB scans.
     now_utc = _as_utc(now or datetime.now(timezone.utc))
     live = state.get_machine_status(device_id)
     received = parse_server_timestamp(live.get("ts"))
@@ -611,6 +650,12 @@ def overview(device_id: str, window: str, *, now: datetime | None = None) -> dic
             "ts": iso_utc(received),
             "status_source": "mqtt",
         })
+    elif data.get("status_source") == "mqtt":
+        # Cached MQTT snapshot aged past freshness; recompute fallback.
+        data.update(live_device_status(device_id, now=now_utc))
+    current_file = state.get_parameters(device_id).get("current_file")
+    if isinstance(current_file, str) and current_file.strip() and current_file.strip().lower() != "unknown":
+        data["loaded_file"] = file_basename(current_file)
     return data
 
 
