@@ -7,10 +7,14 @@ ingest side of the MQTT -> StateStore -> API architecture.
 """
 import asyncio
 import json
+import logging
+import os
 import re
 import threading
 import time
 import paho.mqtt.client as mqtt
+
+logger = logging.getLogger(__name__)
 
 from server.customer_config import MQTT_STATUS_FRESHNESS_S
 
@@ -495,7 +499,22 @@ def start_mqtt():
 
     print("Starting MQTT...")
     mqtt_event_loop = asyncio.get_event_loop()
-    client.connect("localhost", 1883, 60)
+    host = os.getenv("MQTT_HOST", "localhost").strip() or "localhost"
+    try:
+        port = int(os.getenv("MQTT_PORT", "1883"))
+    except ValueError:
+        logger.warning("Invalid MQTT_PORT %r; falling back to 1883", os.getenv("MQTT_PORT"))
+        port = 1883
+    try:
+        client.connect(host, port, 60)
+    except Exception as exc:
+        logger.warning(
+            "MQTT broker %s:%s unavailable at startup (%s); retrying in background",
+            host,
+            port,
+            exc,
+        )
+        client.connect_async(host, port, 60)
     client.loop_start()
 
 

@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="light">
 <title>Usage report</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="customer-assets/app.css?v=16">
-<script src="customer-assets/app.js?v=12" defer></script>
+<link rel="stylesheet" href="customer-assets/app.css?v=17">
+<script src="customer-assets/app.js?v=13" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main-content">Skip to content</a>
@@ -20,7 +20,7 @@
     </nav>
     <div class="header-meta">
       <span>Machine: <strong id="machineName">Machine 01</strong></span>
-      <span class="subtle" id="freshness" aria-live="polite">Last updated â€”</span>
+      <span class="subtle" id="freshness" aria-live="polite">Last updated —</span>
       <form action="logout" method="post"><button class="link-button" type="submit">Log out</button></form>
     </div>
   </div>
@@ -84,12 +84,12 @@
 
     <div class="report-body" id="reportBody">
       <section class="kpis" aria-label="Summary">
-        <article class="card kpi kpi-wide"><h2>Total run time</h2><p class="kpi-value" id="kpiRun">â€”</p><p class="kpi-sub" id="kpiRunSub"></p></article>
-        <article class="card kpi kpi-wide kpi-waiting"><h2>Parts completed</h2><p class="kpi-value muted">â€”</p><p class="kpi-sub" title="Parts tracking is not enabled">Tracking not enabled</p></article>
-        <article class="card kpi"><h2>Jobs run</h2><p class="kpi-value" id="kpiJobs">â€”</p><p class="kpi-sub">Jobs started</p><p class="kpi-sub" id="kpiJobsSub"></p></article>
-        <article class="card kpi"><h2>Completed</h2><p class="kpi-value tone-good" id="kpiDone">â€”</p><p class="kpi-sub" id="kpiDoneSub"></p></article>
-        <article class="card kpi"><h2>Stopped early</h2><p class="kpi-value tone-warn" id="kpiStopped">â€”</p><p class="kpi-sub">Stopped before the end</p></article>
-        <article class="card kpi"><h2>Machine faults</h2><p class="kpi-value tone-bad" id="kpiFaults">â€”</p><p class="kpi-sub">Emergency stop or lost connection</p></article>
+        <article class="card kpi kpi-wide"><h2>Total run time</h2><p class="kpi-value" id="kpiRun">—</p><p class="kpi-sub" id="kpiRunSub"></p></article>
+        <article class="card kpi kpi-wide kpi-waiting"><h2>Parts completed</h2><p class="kpi-value muted">—</p><p class="kpi-sub" title="Parts tracking is not enabled">Tracking not enabled</p></article>
+        <article class="card kpi"><h2>Jobs run</h2><p class="kpi-value" id="kpiJobs">—</p><p class="kpi-sub">Jobs started</p><p class="kpi-sub" id="kpiJobsSub"></p></article>
+        <article class="card kpi"><h2>Completed</h2><p class="kpi-value tone-good" id="kpiDone">—</p><p class="kpi-sub" id="kpiDoneSub"></p></article>
+        <article class="card kpi"><h2>Stopped early</h2><p class="kpi-value tone-warn" id="kpiStopped">—</p><p class="kpi-sub">Stopped before the end</p></article>
+        <article class="card kpi"><h2>Machine faults</h2><p class="kpi-value tone-bad" id="kpiFaults">—</p><p class="kpi-sub">Emergency stop or lost connection</p></article>
       </section>
 
       <section class="card timeline-card" aria-labelledby="timelineTitle">
@@ -155,7 +155,7 @@
 <footer>Times shown in IST (UTC+5:30)</footer>
 <div class="toast" id="toast" role="status" hidden></div>
 <dialog id="fileModal" aria-labelledby="fileModalTitle">
-  <button class="modal-close" id="closeFileModal" aria-label="Close file preview" type="button">Ã—</button>
+  <button class="modal-close" id="closeFileModal" aria-label="Close file preview" type="button">×</button>
   <h2 id="fileModalTitle">File preview</h2>
   <p class="subtle" id="filePreviewMeta"></p>
   <pre id="filePreview"></pre>

@@ -109,6 +109,37 @@ CUSTOMER_MODE = os.getenv("CUSTOMER_MODE", "0").lower() in {"1", "true", "yes", 
 _docs_enabled = not CUSTOMER_MODE and os.getenv("UFAMEASY_DOCS") == "1"
 
 
+_raw_manager_broadcast = manager.broadcast
+
+
+def _customer_ws_payload() -> dict[str, str]:
+    from server import customer_config as config
+
+    if config.CUSTOMER_DEVICE_ID:
+        return {
+            "type": "customer_telemetry_update",
+            "device_id": config.CUSTOMER_DEVICE_ID,
+        }
+    return {"type": "customer_telemetry_update"}
+
+
+async def _customer_filtered_broadcast(data: dict) -> None:
+    if not CUSTOMER_MODE:
+        await _raw_manager_broadcast(data)
+        return
+    from server import customer_config as config
+
+    if not isinstance(data, dict) or data.get("type") != "customer_telemetry_update":
+        return
+    device_id = data.get("device_id")
+    if device_id is not None and device_id != config.CUSTOMER_DEVICE_ID:
+        return
+    await _raw_manager_broadcast(_customer_ws_payload())
+
+
+manager.broadcast = _customer_filtered_broadcast
+
+
 async def _customer_telemetry_notifications() -> None:
     """Push a small signal whenever UFAMeasy appends a telemetry event."""
     from server import customer_stats
@@ -118,7 +149,7 @@ async def _customer_telemetry_notifications() -> None:
         try:
             latest = await asyncio.to_thread(customer_stats.latest_telemetry_event_id)
             if last_event_id is not None and latest is not None and latest > last_event_id:
-                await manager.broadcast({"type": "customer_telemetry_update"})
+                await manager.broadcast(_customer_ws_payload())
             if latest is not None:
                 last_event_id = latest
         except Exception:
@@ -469,39 +500,42 @@ async def websocket_endpoint(websocket: WebSocket):
     )
     await asyncio.sleep(0.1)
     try:
-        sessions_data = {}
-        live_runtime = {}
-        active_items = list(_active_sessions.items())
-        # SQLite lookups run in the default executor (as other blocking routes
-        # do); each call opens its own connection inside the worker thread.
-        loop = asyncio.get_running_loop()
-        session_rows = await loop.run_in_executor(
-            None, lambda: [get_session_by_id(sid) for _, sid in active_items]
-        )
-        for (device_id, session_id), row in zip(active_items, session_rows):
-            row = row or {}
-            # Overlay the live current_file from state (updated by file_update MQTT)
-            live_file = state.get_parameters(device_id).get("current_file")
-            if live_file and live_file.lower() != "unknown":
-                row = dict(row)
-                row["file_name"] = live_file
-            sessions_data[device_id] = row
-            live_runtime[device_id] = state.get_parameters(device_id)
+        if CUSTOMER_MODE:
+            await websocket.send_text(json.dumps(_customer_ws_payload()))
+        else:
+            sessions_data = {}
+            live_runtime = {}
+            active_items = list(_active_sessions.items())
+            # SQLite lookups run in the default executor (as other blocking routes
+            # do); each call opens its own connection inside the worker thread.
+            loop = asyncio.get_running_loop()
+            session_rows = await loop.run_in_executor(
+                None, lambda: [get_session_by_id(sid) for _, sid in active_items]
+            )
+            for (device_id, session_id), row in zip(active_items, session_rows):
+                row = row or {}
+                # Overlay the live current_file from state (updated by file_update MQTT)
+                live_file = state.get_parameters(device_id).get("current_file")
+                if live_file and live_file.lower() != "unknown":
+                    row = dict(row)
+                    row["file_name"] = live_file
+                sessions_data[device_id] = row
+                live_runtime[device_id] = state.get_parameters(device_id)
 
-        all_known_devices = set(
-            list(_active_sessions.keys()) + list(state.parameters.keys()) + list(state.rmc_states.keys())
-        )
-        rmc_states = {did: state.get_rmc_state(did) for did in all_known_devices}
-        rmc_files = {did: state.get_rmc_files(did) for did in all_known_devices}
+            all_known_devices = set(
+                list(_active_sessions.keys()) + list(state.parameters.keys()) + list(state.rmc_states.keys())
+            )
+            rmc_states = {did: state.get_rmc_state(did) for did in all_known_devices}
+            rmc_files = {did: state.get_rmc_files(did) for did in all_known_devices}
 
-        await websocket.send_text(json.dumps({
-            "type": "init",
-            "active_sessions": _active_sessions,
-            "sessions_data": sessions_data,
-            "live_runtime": live_runtime,
-            "rmc_states": rmc_states,
-            "rmc_files": rmc_files,
-        }))
+            await websocket.send_text(json.dumps({
+                "type": "init",
+                "active_sessions": _active_sessions,
+                "sessions_data": sessions_data,
+                "live_runtime": live_runtime,
+                "rmc_states": rmc_states,
+                "rmc_files": rmc_files,
+            }))
     except Exception:
         pass
     try:

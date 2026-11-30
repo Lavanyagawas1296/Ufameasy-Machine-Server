@@ -552,6 +552,76 @@ class CustomerApiTests(unittest.TestCase):
         self.assertEqual(len(capped.text.splitlines()), 50_001)
         self.assertIn("10 Nov 2026, 21:02:11 IST", capped.text)
 
+    def test_customer_ws_init_and_broadcasts_exclude_internal_devices(self):
+        import sys
+        import types
+        from server import mqtt_client
+
+        if "dotenv" not in sys.modules:
+            try:
+                import dotenv  # noqa: F401
+            except ModuleNotFoundError:
+                stub = types.ModuleType("dotenv")
+                stub.load_dotenv = lambda *a, **kw: False
+                sys.modules["dotenv"] = stub
+
+        from server import main
+
+        internal_devices = ("machine_rohan", "ded_machine", "nidhi", "device_001", "sanjay")
+        saved_sessions = dict(mqtt_client._active_sessions)
+        with state.lock:
+            saved_rmc_files = copy.deepcopy(state.rmc_files)
+            for dev in internal_devices:
+                mqtt_client._active_sessions[dev] = f"sess-{dev}"
+                state.parameters[dev] = {"current_file": f"{dev}.gcode"}
+                state.rmc_states[dev] = {"job_state": "printing"}
+                state.rmc_files[dev] = [f"{dev}.gcode"]
+
+        try:
+            with patch.object(main, "CUSTOMER_MODE", True), patch.object(main, "_record_net_event"):
+                ws_client = TestClient(main.app)
+                ws_client.cookies.set(AUTH_COOKIE_NAME, create_access_token("customer-viewer"))
+                with ws_client.websocket_connect("/ws", headers={"origin": "http://testserver"}) as ws:
+                    init_raw = ws.receive_text()
+                    init_msg = json.loads(init_raw)
+                    self.assertEqual(
+                        init_msg,
+                        {"type": "customer_telemetry_update", "device_id": "customer-test-device"},
+                    )
+                    for forbidden in (*internal_devices, "rmc_states", "rmc_files", "active_sessions", "sessions_data", "live_runtime"):
+                        self.assertNotIn(forbidden, init_raw)
+
+                    async def _exercise_broadcasts():
+                        await main.manager.broadcast({"type": "rmc_state", "device_id": "machine_rohan", "data": {"job_state": "printing"}})
+                        await main.manager.broadcast({"type": "session_start", "device_id": "customer-test-device", "session_id": "s1"})
+                        await main.manager.broadcast({"type": "customer_telemetry_update", "device_id": "nidhi"})
+                        await main.manager.broadcast({"type": "customer_telemetry_update", "device_id": "customer-test-device"})
+
+                    ws.portal.call(_exercise_broadcasts)
+                    bcast_raw = ws.receive_text()
+                    self.assertEqual(
+                        json.loads(bcast_raw),
+                        {"type": "customer_telemetry_update", "device_id": "customer-test-device"},
+                    )
+                    for dev in internal_devices:
+                        self.assertNotIn(dev, bcast_raw)
+
+            with patch.object(main, "CUSTOMER_MODE", False), patch.object(main, "_record_net_event"):
+                op_client = TestClient(main.app)
+                op_client.cookies.set(AUTH_COOKIE_NAME, create_access_token("operator-viewer"))
+                with op_client.websocket_connect("/ws", headers={"origin": "http://testserver"}) as ws:
+                    op_init = json.loads(ws.receive_text())
+                    self.assertEqual(op_init["type"], "init")
+                    self.assertIn("machine_rohan", op_init["rmc_states"])
+        finally:
+            import gc
+            mqtt_client._active_sessions.clear()
+            mqtt_client._active_sessions.update(saved_sessions)
+            with state.lock:
+                state.rmc_files.clear()
+                state.rmc_files.update(saved_rmc_files)
+            gc.collect()
+
 
 if __name__ == "__main__":
     unittest.main()

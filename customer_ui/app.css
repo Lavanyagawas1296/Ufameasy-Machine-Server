@@ -5,7 +5,7 @@
   --border: #E2E7EE;
   --border-strong: #CDD5E0;
   --text: #1A2433;
-  --muted: #5F6B7C;
+  --muted: #475569;
   --navy: #17388A;
   --navy-dark: #0F2A6B;
   --good: #1E9E4A;
@@ -341,7 +341,7 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
 @page { size: A4 portrait; margin: 0; }
 @media print {
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  :root { --good: #1E7F3E; --warn: #B35F06; --bad: #C62828; --text: #1A2433; --muted: #5F6B7C;
+  :root { --good: #1E7F3E; --warn: #B35F06; --bad: #C62828; --text: #1A2433; --muted: #475569;
          --st-running:#16A34A; --st-paused:#F59E0B;
          --st-idle:#E2E8F0; --st-off:#F8FAFC; --track-edge:#CBD5E1; --fault:#DC2626; }
   /* Force 210 mm width so phone viewport breakpoints do not fire */
