@@ -622,6 +622,88 @@ class CustomerApiTests(unittest.TestCase):
                 state.rmc_files.update(saved_rmc_files)
             gc.collect()
 
+    def test_single_flight_parallel_identical_requests_compute_once(self):
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        calls = 0
+        calls_lock = threading.Lock()
+        barrier = threading.Barrier(5)
+
+        def slow_history(device_id, window):
+            nonlocal calls
+            with calls_lock:
+                calls += 1
+            time.sleep(0.05)
+            return {"device_id": device_id, "window": window, "files": [], "total_runs": 1}
+
+        def hit_history(_idx):
+            barrier.wait(timeout=5)
+            return self.client.get("/api/customer/history?window=7d", headers=self.auth_headers)
+
+        with patch("server.customer_routes.customer_stats.customer_history", side_effect=slow_history):
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                responses = list(pool.map(hit_history, range(5)))
+
+        self.assertEqual(calls, 1)
+        for resp in responses:
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.json()["total_runs"], 1)
+
+        # Errors must not be cached.
+        customer_stats.clear_overview_cache()
+        with patch(
+            "server.customer_routes.customer_stats.customer_history",
+            side_effect=[customer_stats.CustomerDataError("down"), {"ok": True}],
+        ):
+            self.assertEqual(self.client.get("/api/customer/history?window=7d", headers=self.auth_headers).status_code, 503)
+            ok_resp = self.client.get("/api/customer/history?window=7d", headers=self.auth_headers)
+            self.assertEqual(ok_resp.status_code, 200)
+            self.assertEqual(ok_resp.json(), {"ok": True})
+
+    def test_new_telemetry_event_invalidates_shared_cache(self):
+        now = datetime.now(timezone.utc)
+        self._add_event(1, now, "AlarmEvent", {"message": "first"})
+        first = self.client.get("/api/customer/logs", headers=self.auth_headers)
+        second = self.client.get("/api/customer/logs", headers=self.auth_headers)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(len(first.json()), 1)
+        self.assertEqual(second.json(), first.json())
+
+        # Appending a new telemetry row advances latest_telemetry_event_id() and invalidates cache.
+        self._add_event(2, now, "AlarmEvent", {"message": "second"})
+        third = self.client.get("/api/customer/logs", headers=self.auth_headers)
+        self.assertEqual(third.status_code, 200)
+        self.assertEqual(len(third.json()), 2)
+
+        # Returning a copy: mutating cached_query result must not mutate _CACHE.
+        res1 = customer_stats.cached_query("customer-test-device", "overview", ("7d",), lambda: {"nested": [1]})
+        res1["nested"].append(99)
+        res2 = customer_stats.cached_query("customer-test-device", "overview", ("7d",), lambda: {"nested": [2]})
+        self.assertEqual(res2, {"nested": [1]})
+
+    def test_different_periods_and_params_get_separate_cache_entries(self):
+        self._add_event(1, datetime.now(timezone.utc), "AlarmEvent", {"message": "evt"}, severity="ERROR")
+        self.assertEqual(self.client.get("/api/customer/overview?window=24h", headers=self.auth_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/customer/overview?window=7d", headers=self.auth_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/customer/history?window=24h", headers=self.auth_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/customer/history?window=30d", headers=self.auth_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/customer/report?from=2026-11-01&to=2026-11-02", headers=self.auth_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/customer/report?from=2026-11-03&to=2026-11-04", headers=self.auth_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/customer/logs?severity=ERROR&limit=10", headers=self.auth_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/customer/logs?severity=WARNING&limit=20", headers=self.auth_headers).status_code, 200)
+
+        keys = set(customer_stats._CACHE.keys())
+        self.assertIn(("customer-test-device", "overview", ("24h",)), keys)
+        self.assertIn(("customer-test-device", "overview", ("7d",)), keys)
+        self.assertIn(("customer-test-device", "history", ("24h",)), keys)
+        self.assertIn(("customer-test-device", "history", ("30d",)), keys)
+        self.assertIn(("customer-test-device", "report", ("2026-11-01", "2026-11-02")), keys)
+        self.assertIn(("customer-test-device", "report", ("2026-11-03", "2026-11-04")), keys)
+        self.assertIn(("customer-test-device", "logs", ("ERROR", None, None, None, 10)), keys)
+        self.assertIn(("customer-test-device", "logs", ("WARNING", None, None, None, 20)), keys)
+
 
 if __name__ == "__main__":
     unittest.main()

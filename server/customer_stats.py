@@ -10,8 +10,8 @@ import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from threading import Lock
-from typing import Any
+from threading import Event, Lock
+from typing import Any, Callable, TypeVar
 
 from server import customer_config as config
 from server import db
@@ -23,7 +23,20 @@ class CustomerDataError(Exception):
     """Raised when the customer API's read-only telemetry source is unavailable."""
 
 
-_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+T = TypeVar("T")
+
+
+class _InflightSlot:
+    __slots__ = ("event", "result", "error")
+
+    def __init__(self) -> None:
+        self.event = Event()
+        self.result: Any = None
+        self.error: BaseException | None = None
+
+
+_CACHE: dict[tuple[Any, ...], tuple[float, int | None, Any]] = {}
+_INFLIGHT: dict[tuple[Any, ...], _InflightSlot] = {}
 _CACHE_LOCK = Lock()
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$", re.IGNORECASE)
 _UPLOAD_PREFIX_RE = re.compile(r"^[0-9a-f]{12}_", re.IGNORECASE)
@@ -32,9 +45,67 @@ _CONTROLLER_GCODE_RE = re.compile(r"^ufameasy_gcode_[\w-]+\.gcd$", re.IGNORECASE
 
 
 def clear_overview_cache() -> None:
-    """Clear cached overview data; used by tests and safe operational reloads."""
+    """Clear cached customer query data; used by tests and safe operational reloads."""
     with _CACHE_LOCK:
         _CACHE.clear()
+
+
+def cached_query(
+    device_id: str,
+    route: str,
+    params: tuple[Any, ...],
+    compute: Callable[[], T],
+) -> T:
+    """Return a deep copy of a cached payload, or compute once under single-flight.
+
+    An entry is valid only while ``latest_telemetry_event_id()`` is unchanged and
+    its age is strictly below ``config.POLL_CACHE_TTL_S``.  Errors are never cached.
+    """
+    key = (device_id, route, params)
+    latest_id = latest_telemetry_event_id()
+    now_mono = time.monotonic()
+    slot_to_wait: _InflightSlot | None = None
+    owner_slot: _InflightSlot | None = None
+
+    with _CACHE_LOCK:
+        cached = _CACHE.get(key)
+        if cached is not None:
+            cached_at, cached_event_id, payload = cached
+            if (
+                cached_event_id == latest_id
+                and (now_mono - cached_at) < config.POLL_CACHE_TTL_S
+            ):
+                return copy.deepcopy(payload)
+        existing = _INFLIGHT.get(key)
+        if existing is not None:
+            slot_to_wait = existing
+        else:
+            owner_slot = _InflightSlot()
+            _INFLIGHT[key] = owner_slot
+
+    if slot_to_wait is not None:
+        slot_to_wait.event.wait()
+        if slot_to_wait.error is not None:
+            raise slot_to_wait.error
+        return copy.deepcopy(slot_to_wait.result)
+
+    assert owner_slot is not None
+    try:
+        result = compute()
+        stored = copy.deepcopy(result)
+        cached_at = time.monotonic()
+        with _CACHE_LOCK:
+            _CACHE[key] = (cached_at, latest_id, stored)
+            owner_slot.result = stored
+        return copy.deepcopy(stored)
+    except BaseException as exc:
+        owner_slot.error = exc
+        raise
+    finally:
+        with _CACHE_LOCK:
+            if _INFLIGHT.get(key) is owner_slot:
+                _INFLIGHT.pop(key, None)
+        owner_slot.event.set()
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -512,27 +583,34 @@ def loaded_file(device_id: str) -> str | None:
 
 
 def overview(device_id: str, window: str, *, now: datetime | None = None) -> dict[str, Any]:
-    key = (device_id, window)
-    monotonic_now = time.monotonic()
-    with _CACHE_LOCK:
-        cached = _CACHE.get(key)
-        if cached and monotonic_now - cached[0] < config.POLL_CACHE_TTL_S:
-            data = copy.deepcopy(cached[1])
-            data.update(live_device_status(device_id, now=now))
-            return data
+    params = (window,) if now is None else (window, iso_utc(_as_utc(now)))
+
+    def _compute() -> dict[str, Any]:
+        now_utc = _as_utc(now or datetime.now(timezone.utc))
+        result = {
+            "server_time": iso_utc(now_utc),
+            "device_id": device_id,
+            "machine_label": os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or device_id,
+            "loaded_file": loaded_file(device_id),
+            "machine_hours": _machine_hours_from_odometer(),
+            "machine_hours_scope": "server",
+            "jobs": job_summary(window, now=now_utc),
+        }
+        result.update(live_device_status(device_id, now=now_utc))
+        return result
+
+    data = cached_query(device_id, "overview", params, _compute)
+    # Refresh in-memory MQTT status on cache hits without triggering DB scans.
     now_utc = _as_utc(now or datetime.now(timezone.utc))
-    data = {
-        "server_time": iso_utc(now_utc),
-        "device_id": device_id,
-        "machine_label": os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or device_id,
-        "loaded_file": loaded_file(device_id),
-        "machine_hours": _machine_hours_from_odometer(),
-        "machine_hours_scope": "server",
-        "jobs": job_summary(window, now=now_utc),
-    }
-    data.update(live_device_status(device_id, now=now_utc))
-    with _CACHE_LOCK:
-        _CACHE[key] = (monotonic_now, copy.deepcopy(data))
+    live = state.get_machine_status(device_id)
+    received = parse_server_timestamp(live.get("ts"))
+    if received is not None and (now_utc - received).total_seconds() <= config.MQTT_STATUS_FRESHNESS_S:
+        data.update({
+            "status": {"state": live.get("status", "unknown"), "last_seen": iso_utc(received)},
+            "progress": live.get("progress"),
+            "ts": iso_utc(received),
+            "status_source": "mqtt",
+        })
     return data
 
 

@@ -7,7 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 
 
-POLL_CACHE_TTL_S = 2
+POLL_CACHE_TTL_S = 10
 OFFLINE_AFTER_S = 30
 # A received MQTT state is live only for this long.  Older snapshots are
 # deliberately presented as database fallbacks, not as a current connection.
@@ -31,7 +31,7 @@ LOG_EVENT_ALLOWLIST = frozenset({
     "machine_disconnect",
 })
 LOG_SEVERITIES = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
-RATE_LIMIT_PER_MIN = 60
+RATE_LIMIT_PER_MIN = 240
 # One customer = one server install with a clean DB.
 # The device must be configured locally; it is never accepted from a request.
 CUSTOMER_DEVICE_ID = os.getenv("UFAM_CUSTOMER_DEVICE_ID", "").strip() or None

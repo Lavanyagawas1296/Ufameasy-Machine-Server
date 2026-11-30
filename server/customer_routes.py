@@ -214,13 +214,23 @@ def get_logs(
         if cursor_value is None:
             raise _invalid()
     start, end = _logs_range(from_value, to)
+    from_norm = customer_stats.iso_utc(_parse_iso_date(from_value)) if from_value is not None else None
+    to_norm = customer_stats.iso_utc(_parse_iso_date(to)) if to is not None else None
+    cursor_norm = (
+        (customer_stats.iso_utc(cursor_value[0]), cursor_value[1]) if cursor_value is not None else None
+    )
     try:
-        records, next_cursor = customer_stats.customer_logs(
-            severity=normalized_severity,
-            start=start,
-            end=end,
-            cursor=cursor_value,
-            limit=page_limit,
+        records, next_cursor = customer_stats.cached_query(
+            _customer_device_id,
+            "logs",
+            (normalized_severity, from_norm, to_norm, cursor_norm, page_limit),
+            lambda: customer_stats.customer_logs(
+                severity=normalized_severity,
+                start=start,
+                end=end,
+                cursor=cursor_value,
+                limit=page_limit,
+            ),
         )
     except customer_stats.CustomerDataError:
         raise _generic_error(503, "service_unavailable") from None
@@ -238,7 +248,12 @@ def get_history(
     if window not in {*config.WINDOWS, "all"}:
         raise _invalid()
     try:
-        history = customer_stats.customer_history(customer_device_id, window)
+        history = customer_stats.cached_query(
+            customer_device_id,
+            "history",
+            (window,),
+            lambda: customer_stats.customer_history(customer_device_id, window),
+        )
     except customer_stats.CustomerDataError:
         raise _generic_error(503, "service_unavailable") from None
     return _json_response(history, request, if_none_match)
@@ -249,7 +264,12 @@ def _usage_report(customer_device_id: str, from_value: str | None, to_value: str
         start, end = customer_report.parse_period(
             from_value, to_value, today=customer_report.local_today()
         )
-        return customer_report.usage_report(customer_device_id, start, end)
+        return customer_stats.cached_query(
+            customer_device_id,
+            "report",
+            (start.isoformat(), end.isoformat()),
+            lambda: customer_report.usage_report(customer_device_id, start, end),
+        )
     except customer_report.InvalidPeriod:
         raise _invalid() from None
     except customer_stats.CustomerDataError:
