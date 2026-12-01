@@ -175,6 +175,23 @@ def _segment_operator(
     return latest["operator"]
 
 
+def _run_view(
+    run: dict[str, Any],
+    show_operator: bool,
+    available: dict[str, bool],
+    running_run: dict[str, Any] | None,
+    current_state: str | None,
+) -> dict[str, Any]:
+    view = _job_view(run, show_operator, available)
+    if run is running_run:
+        # An open job remains active while the controller is paused. Keep
+        # this row aligned with the live-state banner.
+        view["result"] = current_state
+    elif run["status"] == "open":
+        view["result"] = "unrecorded"
+    return view
+
+
 def usage_report(device_id: str, start_day: date, end_day: date, *, now: datetime | None = None) -> dict[str, Any]:
     now_utc = stats._as_utc(now or datetime.now(timezone.utc))
     tz = stats._telemetry_timezone()
@@ -258,18 +275,17 @@ def usage_report(device_id: str, start_day: date, end_day: date, *, now: datetim
         group["frequency"] += 1
         group["total_run_seconds"] += run["run_seconds"] or 0.0
 
+    all_runs = [
+        _run_view(run, show_operator, available, running_run, current_state)
+        for run in period_runs
+    ]
+
     jobs = []
     for group in list(job_groups.values())[: config.REPORT_MAX_JOBS]:
         run = group["latest"]
-        view = _job_view(run, show_operator, available)
+        view = _run_view(run, show_operator, available, running_run, current_state)
         view["frequency"] = group["frequency"]
         view["total_run_seconds"] = round(group["total_run_seconds"])
-        if run is running_run:
-            # An open job remains active while the controller is paused. Keep
-            # this history row aligned with the live-state banner.
-            view["result"] = current_state
-        elif run["status"] == "open":
-            view["result"] = "unrecorded"
         jobs.append(view)
 
     closed = [run for run in period_runs if run["status"] in stats._JOB_END_STATUSES]
@@ -348,6 +364,7 @@ def usage_report(device_id: str, start_day: date, end_day: date, *, now: datetim
         "jobs_summary": summary,
         "days": days,
         "jobs": jobs,
+        "runs": all_runs,
         "job_file_count": len(job_groups),
         "job_total_run_seconds": round(sum(group["total_run_seconds"] for group in job_groups.values())),
         "jobs_truncated": len(job_groups) > len(jobs),
@@ -406,7 +423,7 @@ _RESULT_LABELS = {
 
 
 def jobs_csv(report: dict[str, Any]) -> Iterator[str]:
-    """The report's job list as CSV rows (operator column only when it is turned on)."""
+    """Every job run in the period as CSV rows (no cap; operator column when turned on)."""
     buffer = io.StringIO(newline="")
     writer = csv.writer(buffer, lineterminator="\r\n")
 
@@ -416,25 +433,29 @@ def jobs_csv(report: dict[str, Any]) -> Iterator[str]:
         buffer.truncate(0)
         return value
 
-    header = ["latest_date", "latest_start_ist", "latest_end_ist", "total_run_minutes", "file", "frequency", "latest_result", "latest_reason"]
+    header = ["date", "start_ist", "end_ist", "run_minutes", "file", "result", "reason"]
     if report["operator_visible"]:
-        header.insert(1, "latest_operator")
+        header.insert(1, "operator")
     writer.writerow(header)
     yield flush()
-    for job in report["jobs"]:
-        run_seconds = job.get("total_run_seconds")
+    rows = report.get("runs")
+    if rows is None:
+        rows = report.get("jobs", ())
+    for run in rows:
+        run_seconds = run.get("run_seconds")
+        if run_seconds is None:
+            run_seconds = run.get("total_run_seconds")
         row = [
-            _format_local(job["started_at"], "%Y-%m-%d"),
-            _format_local(job["started_at"], "%H:%M"),
-            _format_local(job["ended_at"], "%H:%M"),
+            _format_local(run["started_at"], "%Y-%m-%d"),
+            _format_local(run["started_at"], "%H:%M"),
+            _format_local(run["ended_at"], "%H:%M"),
             f"{run_seconds / 60:.1f}" if isinstance(run_seconds, (int, float)) else "",
-            job["display_name"],
-            job.get("frequency") or "",
-            _RESULT_LABELS.get(job["result"], job["result"]),
-            job["reason"],
+            run["display_name"],
+            _RESULT_LABELS.get(run["result"], run["result"]),
+            run["reason"],
         ]
         if report["operator_visible"]:
-            row.insert(1, job.get("operator") or stats.UNKNOWN_OPERATOR)
+            row.insert(1, run.get("operator") or stats.UNKNOWN_OPERATOR)
         writer.writerow([_csv_safe(value) for value in row])
         yield flush()
 

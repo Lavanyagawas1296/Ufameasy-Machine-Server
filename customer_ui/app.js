@@ -4,7 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const api = (path) => `api/customer/${path}`;
 const TZ = "Asia/Kolkata";
-const MAX_JOB_ROWS = 15;          // the printed / PDF report shows the 15 newest jobs
+const MAX_RUN_ROWS = 15;          // on-screen job history collapses after 15 runs until "Show all runs" is clicked
 const TIMELINE_ROW_DAYS = 7;      // longer periods are drawn as one bar per day
 // This matches the server's safe default.  The first report response supplies
 // the install-specific CUSTOMER_REPORT_MAX_DAYS value when it is customised.
@@ -74,7 +74,7 @@ function setPressed(groupId, attr, value) {
 // ---------------------------------------------------------------- report state
 // The report follows the period: choosing a period or changing a date reloads it
 // after a short pause. Download PDF, Print and Download CSV always use that period.
-const R = { period: "week", from: "", to: "", data: null, allJobs: false, timer: null, debounce: null, loading: false, missed: 0, seq: 0, abort: null, printWhenReady: false, valid: true, maxPeriodDays: DEFAULT_MAX_PERIOD_DAYS };
+const R = { period: "week", from: "", to: "", data: null, allRuns: false, timer: null, debounce: null, loading: false, missed: 0, seq: 0, abort: null, printWhenReady: false, valid: true, maxPeriodDays: DEFAULT_MAX_PERIOD_DAYS };
 
 function presetRange(period) {
   const today = todayIso();
@@ -164,7 +164,7 @@ function queueReport(from, to) {
   if (from === R.from && to === R.to && R.data && !R.loading && !R.debounce) return;
   R.from = from;
   R.to = to;
-  R.allJobs = false;
+  R.allRuns = false;
   updateDownloadLinks();
   setLoading(true);
   clearTimeout(R.debounce);
@@ -239,6 +239,7 @@ function renderReport(d) {
   renderRunning(d);
   renderKpis(d);
   renderTimeline(d);
+  renderFrequency(d);
   renderJobs(d);
 }
 
@@ -272,8 +273,9 @@ function renderRunning(d) {
 // jobs_summary.stopped_early counts every early end, faults included.
 function jobCounts(d) {
   const s = d.jobs_summary;
-  const running = d.jobs.filter((job) => job.result === "running").length;
-  const paused = d.jobs.filter((job) => job.result === "paused").length;
+  const source = d.runs || d.jobs || [];
+  const running = source.filter((job) => job.result === "running").length;
+  const paused = source.filter((job) => job.result === "paused").length;
   return {
     started: s.count + s.not_closed,
     completed: s.completed,
@@ -463,44 +465,71 @@ function fileCell(job) {
   return td;
 }
 
-function renderJobs(d) {
-  const body = $("jobsBody"), foot = $("jobsFoot"), jobs = d.jobs;
+function renderFrequency(d) {
+  const body = $("freqBody"), foot = $("freqFoot");
+  const files = [...(d.files || [])].sort((a, b) => (b.runs - a.runs) || (b.total_seconds - a.total_seconds) || a.display_name.localeCompare(b.display_name));
   clear(body);
   clear(foot);
-  const shown = R.allJobs ? jobs : jobs.slice(0, MAX_JOB_ROWS);
-  shown.forEach((job, index) => {
-    const [label, cls] = RESULT_VIEW[job.result] || [job.result, "result-unrecorded"];
-    const start = new Date(job.started_at), operator = operatorName(job.operator), reason = reasonText(job);
-    body.append(el("tr", { class: index >= MAX_JOB_ROWS ? "over-cap" : null }, [
-      fileCell(job),
-      jobCell("Frequency", { class: "nowrap", text: fmtNumber.format(job.frequency) }),
-      jobCell("Latest start", { class: "nowrap", text: fmtDateTime(start) }),
-      job.ended_at ? jobCell("Latest end", { class: "nowrap", text: fmtDateTime(new Date(job.ended_at)) }) : mutedCell("—", "nowrap", "Latest end"),
-      operator ? jobCell("Operator", { class: "cell-clip", text: operator, title: operator }) : mutedCell("—", "", "Operator"),
-      jobCell("Total run time", { class: "nowrap", text: duration(job.total_run_seconds) }),
-      jobCell("Latest result", {}, el("span", { class: `result ${cls}`, text: label })),
-      reason ? jobCell("Latest reason", { class: "cell-clip", text: reason, title: reason }) : mutedCell(reason === null ? "Not recorded" : "—", "", "Latest reason"),
+  files.forEach((file) => {
+    body.append(el("tr", {}, [
+      fileCell(file),
+      jobCell("Runs", { class: "nowrap", text: fmtNumber.format(file.runs) }),
+      jobCell("Completed", { class: "nowrap", text: fmtNumber.format(file.done) }),
+      jobCell("Stopped", { class: "nowrap", text: fmtNumber.format(file.stopped) }),
+      jobCell("Total run time", { class: "nowrap", text: duration(file.total_seconds) }),
     ]));
   });
-  const hidden = jobs.length - MAX_JOB_ROWS;
-  if (hidden > 0) {
-    foot.append(el("tr", { class: "more-row print-only" }, el("td", { colspan: "8", text: `+ ${fmtNumber.format(hidden)} more ${hidden === 1 ? "file" : "files"} in the CSV download` })));
+  if (files.length) {
+    const totalRuns = files.reduce((sum, f) => sum + (Number(f.runs) || 0), 0);
+    const totalDone = files.reduce((sum, f) => sum + (Number(f.done) || 0), 0);
+    const totalStopped = files.reduce((sum, f) => sum + (Number(f.stopped) || 0), 0);
+    const totalSeconds = files.reduce((sum, f) => sum + (Number(f.total_seconds) || 0), 0);
+    foot.append(el("tr", { class: "total-row" }, [
+      el("td", { text: `Total: ${plural(files.length, "file")}` }),
+      el("td", { class: "nowrap", text: fmtNumber.format(totalRuns) }),
+      el("td", { class: "nowrap", text: fmtNumber.format(totalDone) }),
+      el("td", { class: "nowrap", text: fmtNumber.format(totalStopped) }),
+      el("td", { class: "nowrap", text: duration(totalSeconds) }),
+    ]));
   }
-  if (jobs.length) {
+  $("freqEmpty").hidden = files.length > 0;
+  setText("freqHint", files.length ? "Sorted by runs" : "");
+}
+
+function renderJobs(d) {
+  const body = $("jobsBody"), foot = $("jobsFoot"), table = $("jobsTable");
+  const runs = d.runs || [];
+  clear(body);
+  clear(foot);
+  runs.forEach((run, index) => {
+    const [label, cls] = RESULT_VIEW[run.result] || [run.result, "result-unrecorded"];
+    const start = new Date(run.started_at), operator = operatorName(run.operator), reason = reasonText(run);
+    body.append(el("tr", { class: index >= MAX_RUN_ROWS ? "over-cap" : null }, [
+      jobCell("Date", { class: "nowrap", text: fmtDate(start) }),
+      jobCell("Start", { class: "nowrap", text: fmtTime.format(start) }),
+      run.ended_at ? jobCell("End", { class: "nowrap", text: fmtTime.format(new Date(run.ended_at)) }) : mutedCell("—", "nowrap", "End"),
+      fileCell(run),
+      operator ? jobCell("Operator", { class: "cell-clip", text: operator, title: operator }) : mutedCell("—", "", "Operator"),
+      jobCell("Run time", { class: "nowrap", text: duration(run.run_seconds) }),
+      jobCell("Result", {}, el("span", { class: `result ${cls}`, text: label })),
+      reason ? jobCell("Reason", { class: "cell-clip", text: reason, title: reason }) : mutedCell(reason === null ? "Not recorded" : "—", "", "Reason"),
+    ]));
+  });
+  table.classList.toggle("is-collapsed", !R.allRuns && runs.length > MAX_RUN_ROWS);
+  if (runs.length) {
     const total = Number.isFinite(Number(d.job_total_run_seconds))
       ? Number(d.job_total_run_seconds)
-      : jobs.reduce((sum, job) => sum + (Number(job.total_run_seconds) || 0), 0);
+      : runs.reduce((sum, run) => sum + (Number(run.run_seconds) || 0), 0);
     foot.append(el("tr", { class: "total-row" }, [
-      el("td", { colspan: "2", text: `Total: ${plural(d.job_file_count ?? jobs.length, "file")}` }),
-      el("td", { colspan: "3" }),
+      el("td", { colspan: "5", text: `Total: ${plural(runs.length, "run")}` }),
       el("td", { class: "nowrap", colspan: "3", text: duration(total) }),
     ]));
   }
-  $("jobsEmpty").hidden = jobs.length > 0;
+  $("jobsEmpty").hidden = runs.length > 0;
   const more = $("moreJobs");
-  more.hidden = jobs.length <= MAX_JOB_ROWS;
-  more.textContent = R.allJobs ? "Show fewer files" : `Show all ${plural(jobs.length, "file")}`;
-  setText("jobsHint", d.jobs_truncated ? `Latest ${fmtNumber.format(jobs.length)} files, newest activity first` : "Each file shown once, newest activity first");
+  more.hidden = runs.length <= MAX_RUN_ROWS;
+  more.textContent = R.allRuns ? "Show fewer runs" : "Show all runs";
+  setText("jobsHint", runs.length ? "Each run shown, newest first" : "");
 }
 
 // ---------------------------------------------------------------- print
@@ -706,7 +735,7 @@ function guardDownload(event) {
 $("downloadPdf").addEventListener("click", guardDownload);
 $("downloadCsv").addEventListener("click", guardDownload);
 $("printReport").addEventListener("click", printReport);
-$("moreJobs").addEventListener("click", () => { R.allJobs = !R.allJobs; if (R.data) renderJobs(R.data); });
+$("moreJobs").addEventListener("click", () => { R.allRuns = !R.allRuns; if (R.data) renderJobs(R.data); });
 
 document.querySelectorAll("[data-log-range]").forEach((button) => button.addEventListener("click", () => {
   L.range = button.dataset.logRange;

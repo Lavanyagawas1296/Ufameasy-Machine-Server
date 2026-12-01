@@ -14,7 +14,7 @@ from pathlib import Path
 
 from server import customer_config as config
 from server import customer_report as report
-from server import customer_stats, db
+from server import customer_routes, customer_stats, db
 from server.state_store import state
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -234,7 +234,7 @@ class UsageReportTests(unittest.TestCase):
         self.assertEqual(rep["running_now"]["state"], "paused")
         self.assertEqual(rep["jobs"][0]["result"], "paused")
         self.assertEqual(rep["jobs"][0]["frequency"], 1)
-        self.assertIn(",1,Paused,", "".join(report.jobs_csv(rep)))
+        self.assertIn(",paused.gcode,Paused,", "".join(report.jobs_csv(rep)))
 
     def test_no_running_banner_when_the_machine_is_idle(self):
         self._conn(ist(DAY, "09:00"), "connected")
@@ -315,15 +315,97 @@ class UsageReportTests(unittest.TestCase):
 
         text = "".join(report.jobs_csv(self._report()))
         lines = text.strip().splitlines()
-        self.assertEqual(lines[0], "latest_date,latest_start_ist,latest_end_ist,total_run_minutes,file,frequency,latest_result,latest_reason")
-        self.assertEqual(lines[1], "2026-11-10,10:00,10:30,25.0,'=cmd.gcode,1,Stopped by fault,Emergency stop active")
+        self.assertEqual(lines[0], "date,start_ist,end_ist,run_minutes,file,result,reason")
+        self.assertEqual(lines[1], "2026-11-10,10:00,10:30,25.0,'=cmd.gcode,Stopped by fault,Emergency stop active")
 
         self._job(ist(DAY, "11:00"), "started", gcode_file="=cmd2.gcode", user="carol (Supervisor)")
         self._job(ist(DAY, "11:30"), "completed", gcode_file="=cmd2.gcode", elapsed_seconds=600.0)
         lines = "".join(report.jobs_csv(self._report())).strip().splitlines()
-        self.assertEqual(lines[0], "latest_date,latest_operator,latest_start_ist,latest_end_ist,total_run_minutes,file,frequency,latest_result,latest_reason")
+        self.assertEqual(lines[0], "date,operator,start_ist,end_ist,run_minutes,file,result,reason")
         self.assertTrue(lines[1].startswith("2026-11-10,carol,11:00,"))
         self.assertTrue(lines[2].startswith("2026-11-10,—,10:00,"))
+
+    def test_csv_includes_every_run_for_25_files_and_ignores_server_cap(self):
+        self._conn(ist(DAY, "08:55"), "connected")
+        expected_seconds = 0
+        for index in range(25):
+            begin = ist(DAY, "09:00") + timedelta(minutes=10 * index)
+            secs = 60.0 * (index + 1)
+            expected_seconds += int(secs)
+            job_id = f"f{index}"
+            self._job(begin, "started", job_id=job_id, gcode_file=f"part_{index:02d}.gcode")
+            self._job(begin + timedelta(minutes=1), "completed", job_id=job_id, gcode_file=f"part_{index:02d}.gcode", elapsed_seconds=secs)
+        # Add two extra runs for part_00.gcode (stopped early and completed) so 25 files -> 27 runs.
+        for extra_idx, (status, secs) in enumerate((("stopped", 180.0), ("completed", 240.0))):
+            begin = ist(DAY, "14:00") + timedelta(minutes=15 * extra_idx)
+            expected_seconds += int(secs)
+            job_id = f"extra-{extra_idx}"
+            self._job(begin, "started", job_id=job_id, gcode_file="part_00.gcode")
+            self._job(begin + timedelta(minutes=2), status, job_id=job_id, gcode_file="part_00.gcode", elapsed_seconds=secs)
+
+        rep = self._report()
+        self.assertFalse(rep["jobs_truncated"])
+        self.assertEqual(rep["job_file_count"], 25)
+        self.assertEqual(rep["job_total_run_seconds"], expected_seconds)
+        self.assertEqual(rep["jobs_summary"]["count"], 27)
+        self.assertEqual(rep["jobs_summary"]["completed"], 26)
+        self.assertEqual(rep["jobs_summary"]["stopped_early"], 1)
+        self.assertEqual(sum(j["total_run_seconds"] for j in rep["jobs"]), expected_seconds)
+
+        csv_lines = "".join(report.jobs_csv(rep)).strip().splitlines()
+        self.assertEqual(len(csv_lines), 28)  # header + 27 runs
+        for index in range(25):
+            self.assertIn(f"part_{index:02d}.gcode", "\n".join(csv_lines))
+
+        # Even when server truncates report["jobs"] to 5, totals and CSV stay complete.
+        saved_max = config.REPORT_MAX_JOBS
+        config.REPORT_MAX_JOBS = 5
+        try:
+            customer_stats.clear_overview_cache()
+            trunc_rep = self._report()
+            self.assertTrue(trunc_rep["jobs_truncated"])
+            self.assertEqual(len(trunc_rep["jobs"]), 5)
+            self.assertEqual(trunc_rep["job_file_count"], 25)
+            self.assertEqual(trunc_rep["job_total_run_seconds"], expected_seconds)
+            self.assertEqual(trunc_rep["jobs_summary"]["count"], 27)
+            self.assertEqual(trunc_rep["jobs_summary"]["completed"], 26)
+            self.assertEqual(trunc_rep["jobs_summary"]["stopped_early"], 1)
+            trunc_csv = "".join(report.jobs_csv(trunc_rep)).strip().splitlines()
+            self.assertEqual(len(trunc_csv), 28)
+            for index in range(25):
+                self.assertIn(f"part_{index:02d}.gcode", "\n".join(trunc_csv))
+        finally:
+            config.REPORT_MAX_JOBS = saved_max
+            customer_stats.clear_overview_cache()
+
+    def test_6_files_and_15_runs_split_sections_and_totals(self):
+        runs_per_file = [4, 3, 2, 2, 2, 2]
+        expected_seconds = 0
+        run_idx = 0
+        for file_idx, n_runs in enumerate(runs_per_file):
+            for r in range(n_runs):
+                begin = ist(DAY, "09:00") + timedelta(minutes=8 * run_idx)
+                secs = 120.0 * (file_idx + 1)
+                status = "stopped" if (file_idx == 2 and r == 0) else "completed"
+                job_id = f"s{file_idx}-r{r}"
+                self._job(begin, "started", job_id=job_id, gcode_file=f"part_{file_idx}.gcode")
+                self._job(begin + timedelta(minutes=2), status, job_id=job_id, gcode_file=f"part_{file_idx}.gcode", elapsed_seconds=secs)
+                expected_seconds += int(secs)
+                run_idx += 1
+
+        rep = self._report()
+        self.assertEqual(len(rep["files"]), 6)
+        self.assertEqual([f["runs"] for f in rep["files"]], [4, 3, 2, 2, 2, 2])
+        self.assertEqual(sum(f["runs"] for f in rep["files"]), 15)
+        self.assertEqual(sum(f["done"] for f in rep["files"]), 14)
+        self.assertEqual(sum(f["stopped"] for f in rep["files"]), 1)
+        self.assertEqual(sum(f["total_seconds"] for f in rep["files"]), expected_seconds)
+        self.assertEqual(len(rep["runs"]), 15)
+        self.assertEqual(rep["job_total_run_seconds"], expected_seconds)
+        self.assertEqual(sum(r["run_seconds"] for r in rep["runs"]), expected_seconds)
+        # Runs are sorted newest first.
+        starts = [r["started_at"] for r in rep["runs"]]
+        self.assertEqual(starts, sorted(starts, reverse=True))
 
     # -- period -----------------------------------------------------------------------
 

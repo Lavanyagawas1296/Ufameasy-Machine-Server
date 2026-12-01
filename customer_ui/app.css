@@ -166,14 +166,20 @@ a.button.is-disabled { pointer-events: none; }
 .data-table td { padding: 9px 10px; border-top: 1px solid var(--border); vertical-align: top; }
 .data-table .num { text-align: right; }
 .data-table td.nowrap { white-space: nowrap; }
+.freq-table { min-width: 560px; }
+.freq-table .c-freq-file { width: 46%; }
+.freq-table .c-freq-runs,
+.freq-table .c-freq-done,
+.freq-table .c-freq-stopped { width: 12%; }
+.freq-table .c-freq-run { width: 18%; }
 .jobs-table { min-width: 980px; }
-.jobs-table .c-file { width: 20%; }
-.jobs-table .c-frequency { width: 88px; }
-.jobs-table .c-date { width: 150px; }
-.jobs-table .c-operator { width: 13%; }
-.jobs-table .c-run { width: 118px; }
-.jobs-table .c-result { width: 140px; }
-.jobs-table .c-reason { width: 18%; }
+.jobs-table .c-rdate { width: 120px; }
+.jobs-table .c-rtime { width: 76px; }
+.jobs-table .c-rfile { width: 22%; }
+.jobs-table .c-roperator { width: 13%; }
+.jobs-table .c-rrun { width: 110px; }
+.jobs-table .c-rresult { width: 140px; }
+.jobs-table .c-rreason { width: 20%; }
 .file-cell { overflow-wrap: anywhere; }
 .file-button { border: 0; background: none; padding: 0; color: var(--navy); text-align: left; font: inherit; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
 .not-recorded { color: var(--muted); }
@@ -186,6 +192,8 @@ a.button.is-disabled { pointer-events: none; }
 .result-unrecorded { background: #EEF1F5; color: var(--muted); }
 .total-row td { border-top: 2px solid var(--text); font-weight: 700; }
 .more-button { display: block; margin: 10px auto 0; }
+.jobs-truncated-note { margin-bottom: 12px; font-size: .875rem; }
+@media screen { .jobs-table.is-collapsed tbody tr.over-cap { display: none; } }
 /* Card head: title + hint side-by-side, wrapping when needed */
 .card-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .card-head h2 { white-space: nowrap; }
@@ -242,28 +250,25 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
   .bars-plot { height: 110px; }
   .bars-labels { font-size: .6rem; }
   .card-head { gap: 6px; }
-  /* Job history: labelled cards, no horizontal scroll */
-  .jobs-card { padding: 16px; }
-  .jobs-card .table-wrap { overflow: visible; }
-  .jobs-table, .jobs-table tbody, .jobs-table tfoot, .jobs-table tr, .jobs-table td { display: block; width: 100%; }
-  .jobs-table { min-width: 0; font-size: .9rem; }
-  .jobs-table colgroup, .jobs-table thead { display: none; }
-  .jobs-table tbody { display: grid; gap: 10px; }
-  .jobs-table tfoot { display: grid; gap: 6px; margin-top: 4px; }
-  .jobs-table tr { background: #F9FBFD; border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; }
-  .jobs-table td { display: grid; grid-template-columns: minmax(110px, 40%) minmax(0, 1fr); gap: 10px; align-items: start; padding: 7px 0; border-top: 1px solid var(--border); white-space: normal; overflow: visible; }
-  .jobs-table td:first-child { border-top: 0; }
-  .jobs-table td::before { content: attr(data-label); color: var(--muted); font-size: .78rem; font-weight: 600; padding-top: 2px; }
-  .jobs-table td.nowrap { white-space: normal; }
-  .jobs-table td.cell-clip { overflow: visible; }
-  .jobs-table .file-button { white-space: normal; overflow-wrap: anywhere; }
-  .jobs-table .result { justify-self: start; }
-  .jobs-table tr.total-row { background: #F1F4F8; border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 14px; display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; }
-  .jobs-table tr.total-row td { display: inline; border-top: 0; padding: 0; font-weight: 700; white-space: nowrap; }
-  .jobs-table tr.total-row td::before { display: none; }
-  .jobs-table tr.more-row { background: transparent; border: 0; border-radius: 0; padding: 0 2px; }
-  .jobs-table tr.more-row td { display: block; color: var(--muted); font-size: .82rem; padding: 0; border-top: 0; }
-  .jobs-table tr.more-row td::before { display: none; }
+  /* File frequency & Job history: labelled cards, no horizontal scroll */
+  .freq-card, .jobs-card { padding: 16px; }
+  .freq-card .table-wrap, .jobs-card .table-wrap { overflow: visible; }
+  .report-table, .report-table tbody, .report-table tfoot, .report-table tr, .report-table td { display: block; width: 100%; }
+  .report-table { min-width: 0; font-size: .9rem; }
+  .report-table colgroup, .report-table thead { display: none; }
+  .report-table tbody { display: grid; gap: 10px; }
+  .report-table tfoot { display: grid; gap: 6px; margin-top: 4px; }
+  .report-table tr { background: #F9FBFD; border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; }
+  .report-table td { display: grid; grid-template-columns: minmax(110px, 40%) minmax(0, 1fr); gap: 10px; align-items: start; padding: 7px 0; border-top: 1px solid var(--border); white-space: normal; overflow: visible; }
+  .report-table td:first-child { border-top: 0; }
+  .report-table td::before { content: attr(data-label); color: var(--muted); font-size: .78rem; font-weight: 600; padding-top: 2px; }
+  .report-table td.nowrap { white-space: normal; }
+  .report-table td.cell-clip { overflow: visible; }
+  .report-table .file-button { white-space: normal; overflow-wrap: anywhere; }
+  .report-table .result { justify-self: start; }
+  .report-table tr.total-row { background: #F1F4F8; border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 14px; display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; }
+  .report-table tr.total-row td { display: inline; border-top: 0; padding: 0; font-weight: 700; white-space: nowrap; }
+  .report-table tr.total-row td::before { display: none; }
   .more-button { width: 100%; }
 }
 
@@ -349,11 +354,13 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
   body { background: #fff !important; width: 186mm !important; min-width: 0 !important;
          margin: 0 !important; padding: 12mm !important;
          font-family: Arial, Helvetica, sans-serif; font-size: 10pt; line-height: 1.25; color: var(--text); }
-  .topbar, body > footer, .no-print, .skip-link, .notice, .toast, dialog, #page-logs, .more-button, .over-cap { display: none !important; }
+  .topbar, body > footer, .no-print, .skip-link, .notice:not(.jobs-truncated-note), .toast, dialog, #page-logs, .more-button { display: none !important; }
   .shell { width: auto; margin: 0; padding: 0; }
-  #page-report { display: flex !important; flex-direction: column; gap: 0; overflow: hidden; }
-  .report-body { display: block; min-height: 0; overflow: hidden; opacity: 1 !important; }
+  #page-report { display: flex !important; flex-direction: column; gap: 0; overflow: visible; }
+  .report-body { display: block; min-height: 0; overflow: visible; opacity: 1 !important; }
   .card { background: none; border: 0; border-radius: 0; padding: 0; break-inside: avoid; }
+  .jobs-card { break-inside: auto; }
+  .jobs-truncated-note { margin-bottom: 2.5mm; padding: 1.5mm 2.5mm; font-size: 8pt; border-radius: 1.2mm; }
   .card-head { display: flex; align-items: baseline; gap: 3mm; height: 8mm; margin: 0; }
   .card-head h2 { font-size: 13pt; }
   .card-head .subtle { font-size: 9pt; color: var(--muted); }
@@ -400,34 +407,37 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
   .swatch { width: 3.8mm; height: 3mm; border-width: .4pt; }
   .swatch-fault { width: .9mm; height: 3.5mm; margin: 0 1.4mm; }
 
-  /* Job history table */
-  .jobs-card { margin-top: 5mm; }
-  .jobs-card .card-head { height: 8mm; }
+  /* File frequency & Job history tables */
+  .freq-card, .jobs-card { margin-top: 4.5mm; break-inside: auto; }
+  .freq-card .card-head, .jobs-card .card-head { height: 7.5mm; }
   .table-wrap { overflow: visible; }
-  .jobs-table { display: table !important; min-width: 0 !important; table-layout: fixed !important; font-size: 9pt !important; width: 100% !important; }
-  .jobs-table colgroup { display: table-column-group !important; }
-  .jobs-table thead { display: table-header-group !important; }
-  .jobs-table tbody { display: table-row-group !important; }
-  .jobs-table tfoot { display: table-footer-group !important; }
-  .jobs-table tr { display: table-row !important; background: none !important; border: 0 !important; border-radius: 0 !important; padding: 0 !important; width: auto !important; }
-  .jobs-table .c-file     { width: 30mm; }
-  .jobs-table .c-frequency{ width: 18mm; }
-  .jobs-table .c-date     { width: 23mm; }
-  .jobs-table .c-operator { width: 20mm; }
-  .jobs-table .c-run      { width: 18mm; }
-  .jobs-table .c-result   { width: 24mm; }
-  .jobs-table .c-reason   { width: 30mm; }
-  .jobs-table th { height: 7mm; padding: 0 1.5mm; font-size: 9pt; font-weight: 400; background: #F1F4F8; vertical-align: middle; }
-  .jobs-table td { display: table-cell !important; width: auto !important; height: 6.5mm; padding: 0 1.5mm !important; border-top: .5pt solid var(--border) !important; vertical-align: middle !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; grid-template-columns: none !important; }
-  .jobs-table td::before { display: none !important; }
-  .jobs-table td:first-child { border-top: .5pt solid var(--border); }
-  .jobs-table td.cell-clip { overflow: hidden; }
-  .jobs-table td.file-cell, .file-button { overflow-wrap: normal; }
+  .report-table { display: table !important; min-width: 0 !important; table-layout: fixed !important; font-size: 8.5pt !important; width: 100% !important; }
+  .report-table colgroup { display: table-column-group !important; }
+  .report-table thead { display: table-header-group !important; }
+  .report-table tbody { display: table-row-group !important; }
+  .report-table tfoot { display: table-footer-group !important; }
+  .report-table tr { display: table-row !important; background: none !important; border: 0 !important; border-radius: 0 !important; padding: 0 !important; width: auto !important; }
+  .freq-table .c-freq-file    { width: 94mm; }
+  .freq-table .c-freq-runs    { width: 20mm; }
+  .freq-table .c-freq-done    { width: 24mm; }
+  .freq-table .c-freq-stopped { width: 20mm; }
+  .freq-table .c-freq-run     { width: 28mm; }
+  .jobs-table .c-rdate     { width: 18mm; }
+  .jobs-table .c-rtime     { width: 14mm; }
+  .jobs-table .c-rfile     { width: 34mm; }
+  .jobs-table .c-roperator { width: 22mm; }
+  .jobs-table .c-rrun      { width: 18mm; }
+  .jobs-table .c-rresult   { width: 26mm; }
+  .jobs-table .c-rreason   { width: 40mm; }
+  .report-table th { height: 6mm; padding: 0 1.5mm; font-size: 8.5pt; font-weight: 400; background: #F1F4F8; vertical-align: middle; }
+  .report-table td { display: table-cell !important; width: auto !important; height: 5.5mm; padding: 0 1.5mm !important; border-top: .5pt solid var(--border) !important; vertical-align: middle !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; grid-template-columns: none !important; }
+  .report-table td::before { display: none !important; }
+  .report-table td:first-child { border-top: .5pt solid var(--border); }
+  .report-table td.cell-clip { overflow: hidden; }
+  .report-table td.file-cell, .file-button { overflow-wrap: normal; }
   .file-button { color: var(--text); text-decoration: none; white-space: nowrap; }
-  .result { font-size: 8pt !important; line-height: 4mm !important; padding: 0 2mm !important; border-radius: 2mm !important; display: inline-block !important; }
-  tr.print-only { display: table-row; }
-  .more-row td { font-size: 9pt; color: var(--muted); }
-  .total-row td { height: 7mm; border-top: .8pt solid var(--text); font-weight: 700; }
+  .result { font-size: 7.5pt !important; line-height: 3.6mm !important; padding: 0 1.8mm !important; border-radius: 1.8mm !important; display: inline-block !important; }
+  .total-row td { height: 6.5mm; border-top: .8pt solid var(--text); font-weight: 700; }
   .empty-state { padding: 1.5mm 1.5mm 0; font-size: 9pt; }
 
   /* About */
@@ -454,8 +464,8 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
   .bars { grid-template-columns: 11mm minmax(0,1fr) !important; }
   .filters-row { flex-direction: row !important; }
   .table-actions { width: auto !important; }
-  .jobs-card { padding: 0 !important; }
-  .jobs-card .table-wrap { overflow: visible !important; }
+  .freq-card, .jobs-card { padding: 0 !important; }
+  .freq-card .table-wrap, .jobs-card .table-wrap { overflow: visible !important; }
   .more-button { width: auto !important; }
   .page-nav { display: none !important; }
 

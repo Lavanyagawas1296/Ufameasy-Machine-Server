@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="light">
 <title>Usage report</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="customer-assets/app.css?v=17">
-<script src="customer-assets/app.js?v=15" defer></script>
+<link rel="stylesheet" href="customer-assets/app.css?v=19">
+<script src="customer-assets/app.js?v=17" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main-content">Skip to content</a>
@@ -113,16 +113,33 @@
           <span class="subtle" id="jobsHint"></span>
         </div>
         <div class="table-wrap">
-          <table class="data-table jobs-table">
-            <caption class="visually-hidden">Files run in the selected period; the latest execution is shown for each file.</caption>
-            <colgroup><col class="c-file"><col class="c-frequency"><col class="c-date"><col class="c-date"><col class="c-operator"><col class="c-run"><col class="c-result"><col class="c-reason"></colgroup>
-            <thead><tr><th scope="col">File</th><th scope="col">Frequency</th><th scope="col">Latest start</th><th scope="col">Latest end</th><th scope="col">Operator</th><th scope="col">Total run time</th><th scope="col">Latest result</th><th scope="col">Latest reason</th></tr></thead>
+          <table class="data-table report-table jobs-table" id="jobsTable">
+            <caption class="visually-hidden">All job runs in the selected period, newest first.</caption>
+            <colgroup><col class="c-rdate"><col class="c-rtime"><col class="c-rtime"><col class="c-rfile"><col class="c-roperator"><col class="c-rrun"><col class="c-rresult"><col class="c-rreason"></colgroup>
+            <thead><tr><th scope="col">Date</th><th scope="col">Start</th><th scope="col">End</th><th scope="col">File</th><th scope="col">Operator</th><th scope="col">Run time</th><th scope="col">Result</th><th scope="col">Reason</th></tr></thead>
             <tbody id="jobsBody"></tbody>
             <tfoot id="jobsFoot"></tfoot>
           </table>
         </div>
-        <p class="empty-state" id="jobsEmpty" hidden>No files found. Try a different period.</p>
+        <p class="empty-state" id="jobsEmpty" hidden>No runs found. Try a different period.</p>
         <button class="link-button more-button no-print" id="moreJobs" type="button" hidden></button>
+      </section>
+
+      <section class="card freq-card" aria-labelledby="freqTitle">
+        <div class="card-head">
+          <h2 id="freqTitle">File frequency</h2>
+          <span class="subtle" id="freqHint"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table report-table freq-table" id="freqTable">
+            <caption class="visually-hidden">Files run in the selected period, sorted by number of runs.</caption>
+            <colgroup><col class="c-freq-file"><col class="c-freq-runs"><col class="c-freq-done"><col class="c-freq-stopped"><col class="c-freq-run"></colgroup>
+            <thead><tr><th scope="col">File</th><th scope="col">Runs</th><th scope="col">Completed</th><th scope="col">Stopped</th><th scope="col">Total run time</th></tr></thead>
+            <tbody id="freqBody"></tbody>
+            <tfoot id="freqFoot"></tfoot>
+          </table>
+        </div>
+        <p class="empty-state" id="freqEmpty" hidden>No files found. Try a different period.</p>
       </section>
 
       <section class="about" aria-labelledby="aboutTitle">
