@@ -361,9 +361,16 @@ function renderTimelineRows(box, d) {
   const step = span > 12 * 60 ? 120 : 60;
   for (let t = Math.ceil(start / 60) * 60; t <= end; t += step) {
     const pos = (t - start) / span;
-    const label = el("span", { text: `${String(Math.floor(t / 60) % 24).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}` });
-    if (pos <= 0.001) label.className = "first";
-    else if (pos >= 0.999) label.className = "last";
+    const hr = Math.floor(t / 60) % 24;
+    const isMajor = (t % 180 === 0) || pos <= 0.001 || pos >= 0.999;
+    const hh = String(hr).padStart(2, "0");
+    const label = el("span", {
+      text: `${hh}:${String(t % 60).padStart(2, "0")}`,
+      class: isMajor ? "" : "minor",
+      "data-short": hh,
+    });
+    if (pos <= 0.001) label.classList.add("first");
+    else if (pos >= 0.999) label.classList.add("last");
     label.style.left = `${pos * 100}%`;
     axis.append(label);
   }
@@ -476,7 +483,7 @@ function renderFrequency(d) {
       jobCell("Runs", { class: "nowrap", text: fmtNumber.format(file.runs) }),
       jobCell("Completed", { class: "nowrap", text: fmtNumber.format(file.done) }),
       jobCell("Stopped", { class: "nowrap", text: fmtNumber.format(file.stopped) }),
-      jobCell("Total run time", { class: "nowrap", text: duration(file.total_seconds) }),
+      jobCell("Total run time", { class: "nowrap", "data-short-label": "Time", text: duration(file.total_seconds) }),
     ]));
   });
   if (files.length) {
@@ -486,10 +493,10 @@ function renderFrequency(d) {
     const totalSeconds = files.reduce((sum, f) => sum + (Number(f.total_seconds) || 0), 0);
     foot.append(el("tr", { class: "total-row" }, [
       el("td", { text: `Total: ${plural(files.length, "file")}` }),
-      el("td", { class: "nowrap", text: fmtNumber.format(totalRuns) }),
-      el("td", { class: "nowrap", text: fmtNumber.format(totalDone) }),
-      el("td", { class: "nowrap", text: fmtNumber.format(totalStopped) }),
-      el("td", { class: "nowrap", text: duration(totalSeconds) }),
+      el("td", { class: "nowrap", "data-label": "Runs", text: fmtNumber.format(totalRuns) }),
+      el("td", { class: "nowrap", "data-label": "Completed", text: fmtNumber.format(totalDone) }),
+      el("td", { class: "nowrap", "data-label": "Stopped", text: fmtNumber.format(totalStopped) }),
+      el("td", { class: "nowrap", "data-label": "Time", text: duration(totalSeconds) }),
     ]));
   }
   $("freqEmpty").hidden = files.length > 0;
@@ -509,10 +516,10 @@ function renderJobs(d) {
       jobCell("Start", { class: "nowrap", text: fmtTime.format(start) }),
       run.ended_at ? jobCell("End", { class: "nowrap", text: fmtTime.format(new Date(run.ended_at)) }) : mutedCell("—", "nowrap", "End"),
       fileCell(run),
-      operator ? jobCell("Operator", { class: "cell-clip", text: operator, title: operator }) : mutedCell("—", "", "Operator"),
+      operator ? jobCell("Operator", { class: "cell-clip", text: operator, title: operator }) : mutedCell("—", "is-empty", "Operator"),
       jobCell("Run time", { class: "nowrap", text: duration(run.run_seconds) }),
       jobCell("Result", {}, el("span", { class: `result ${cls}`, text: label })),
-      reason ? jobCell("Reason", { class: "cell-clip", text: reason, title: reason }) : mutedCell(reason === null ? "Not recorded" : "—", "", "Reason"),
+      reason ? jobCell("Reason", { class: "cell-clip", text: reason, title: reason }) : mutedCell(reason === null ? "Not recorded" : "—", reason === null ? "" : "is-empty", "Reason"),
     ]));
   });
   table.classList.toggle("is-collapsed", !R.allRuns && runs.length > MAX_RUN_ROWS);
@@ -529,6 +536,11 @@ function renderJobs(d) {
   const more = $("moreJobs");
   more.hidden = runs.length <= MAX_RUN_ROWS;
   more.textContent = R.allRuns ? "Show fewer runs" : "Show all runs";
+  const mobileToggle = $("mobileJobsToggle");
+  if (mobileToggle) {
+    mobileToggle.hidden = runs.length <= MAX_RUN_ROWS;
+    mobileToggle.textContent = R.allRuns ? "Newest" : "All runs";
+  }
   setText("jobsHint", runs.length ? "Each run shown, newest first" : "");
 }
 
@@ -615,9 +627,9 @@ async function loadLogs(append = false) {
     if (!append) clear(body);
     for (const row of rows) {
       body.append(el("tr", {}, [
-        el("td", { class: "nowrap", text: row.time ? fmtLogTime.format(new Date(row.time)) : "—" }),
-        el("td", { text: row.severity }),
-        el("td", { text: row.message || "" }),
+        el("td", { class: "nowrap", "data-label": "Time", text: row.time ? fmtLogTime.format(new Date(row.time)) : "—" }),
+        el("td", { "data-label": "Severity", text: row.severity }),
+        el("td", { "data-label": "Message", text: row.message || "" }),
       ]));
     }
     $("logsEmpty").hidden = body.children.length > 0;
@@ -736,6 +748,7 @@ $("downloadPdf").addEventListener("click", guardDownload);
 $("downloadCsv").addEventListener("click", guardDownload);
 $("printReport").addEventListener("click", printReport);
 $("moreJobs").addEventListener("click", () => { R.allRuns = !R.allRuns; if (R.data) renderJobs(R.data); });
+if ($("mobileJobsToggle")) $("mobileJobsToggle").addEventListener("click", () => $("moreJobs").click());
 
 document.querySelectorAll("[data-log-range]").forEach((button) => button.addEventListener("click", () => {
   L.range = button.dataset.logRange;
