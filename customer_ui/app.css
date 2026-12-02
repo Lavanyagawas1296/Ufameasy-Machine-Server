@@ -89,7 +89,7 @@ button { cursor: pointer; }
 
 /* Page & Cards */
 .shell { padding: 8px 0 12px; }
-.page { display: grid; gap: 12px; }
+.page { --page-gap: 12px; display: grid; gap: var(--page-gap); }
 .page > *, .report-body > * { min-width: 0; }
 .report-body { display: contents; }
 .card {
@@ -168,14 +168,25 @@ a.button.is-disabled { pointer-events: none; }
 }
 
 /* Running now */
-.running-card { order: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; border-left: 4px solid var(--st-running); }
+/* Slot sits right under the toolbar. Hidden = display:none (no gap). While it opens/closes, the
+   KPI row is pulled up by one grid gap so nothing jumps; the slot's height animates 0fr -> 1fr. */
+.running-slot {
+  order: 1; display: grid; grid-template-rows: 0fr; opacity: 0; visibility: hidden;
+  transition: grid-template-rows .25s ease, opacity .2s ease, visibility 0s linear .25s;
+}
+.running-slot.is-open { grid-template-rows: 1fr; opacity: 1; visibility: visible; transition: grid-template-rows .25s ease, opacity .2s ease, visibility 0s; }
+.running-clip { min-height: 0; overflow: hidden; }
+.running-slot.is-open:not(.is-animating) .running-clip { overflow: visible; }
+.kpis { transition: margin-top .25s ease; }
+.running-slot:not([hidden]):not(.is-open) ~ .report-body .kpis { margin-top: calc(-1 * var(--page-gap)); }
+@media (prefers-reduced-motion: reduce) { .running-slot, .running-slot.is-open, .kpis { transition: none; } }
+.running-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; border-left: 4px solid var(--st-running); }
 .running-card.is-paused { border-left-color: var(--st-paused); }
+.running-file { overflow-wrap: anywhere; }
 .pill { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .pill-running { background: var(--good-bg); color: var(--good); }
 .pill-running::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .pill-paused { background: var(--warn-bg); color: var(--warn); }
-.progress { width: 100%; max-width: 320px; height: 8px; background: var(--st-off); border-radius: 999px; overflow: hidden; }
-.progress-bar { height: 100%; width: 0; background: var(--st-running); border-radius: 999px; }
 
 /* KPI Grid */
 .kpis { order: 2; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -370,7 +381,7 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
 /* Tablet (640px - 1023px) */
 @media (min-width: 640px) {
   .topbar-inner, .shell, footer { width: min(1200px, calc(100% - 32px)); }
-  .page { gap: 16px; }
+  .page { --page-gap: 16px; }
   .card { padding: 20px; }
   .mobile-jobs-toggle { display: none; }
   .more-button { display: block; margin: 12px auto 0; }
@@ -435,7 +446,7 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
   .header-meta .link-button { width: auto; height: auto; min-height: 36px; padding: 6px 12px; background: var(--period-bg); color: var(--navy); font-weight: 600; box-shadow: none; }
 
   .shell { padding: 20px 0 12px; }
-  .page { gap: 20px; }
+  .page { --page-gap: 20px; }
   .card { padding: 24px; }
   .report-body { display: grid; gap: 20px; }
 
@@ -447,6 +458,9 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
   .segmented { width: auto; }
   .segmented button { flex: 0 0 auto; padding: 0 16px; }
   .period-actions { order: 0; width: auto; margin-left: auto; }
+  .running-slot { order: 0; }
+  .running-card { flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 16px; }
+  .running-operator { margin-left: auto; }
   #downloadPdf, #downloadCsv { flex: 0 0 auto; }
 
   .kpis { order: 0; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }

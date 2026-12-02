@@ -245,28 +245,49 @@ function renderReport(d) {
 
 function operatorName(name) { return typeof name === "string" && name && name !== "—" ? name : null; }
 
-function renderRunning(d) {
-  const run = d.running_now, card = $("runningNow");
-  card.hidden = !run;
-  if (!run) return;
-  const paused = run.state === "paused";
-  card.classList.toggle("is-paused", paused);
+// Show/hide the "Running now" slot under the toolbar; height animates (see .running-slot in app.css).
+let runningAnimTimer = null;
+function setRunningVisible(show) {
+  const slot = $("runningSlot");
+  if (!slot || slot.classList.contains("is-open") === show) return;
+  clearTimeout(runningAnimTimer);
+  slot.classList.add("is-animating");
+  if (show) {
+    slot.hidden = false;
+    void slot.offsetHeight; // commit the collapsed state so the open transition runs
+    slot.classList.add("is-open");
+  } else {
+    slot.classList.remove("is-open");
+  }
+  runningAnimTimer = setTimeout(() => {
+    slot.classList.remove("is-animating");
+    if (!slot.classList.contains("is-open")) slot.hidden = true;
+  }, 300);
+}
+
+function setRunningState(paused) {
+  $("runningNow").classList.toggle("is-paused", paused);
   const pill = $("runningState");
   pill.className = `pill ${paused ? "pill-paused" : "pill-running"}`;
   pill.textContent = paused ? "Paused now" : "Running now";
+}
+
+function setRow(id, text) { const node = $(id); node.textContent = text; node.hidden = !text; }
+
+function renderRunning(d) {
+  const run = d.running_now;
+  setRunningVisible(Boolean(run));
+  if (!run) return;
+  setRunningState(run.state === "paused");
   setText("runningFile", run.file_name ? run.display_name : "File not recorded");
-  setText("runningSince", `Started ${fmtTime.format(new Date(run.started_at))} · ${duration(run.seconds_so_far)} so far`);
-  const hasProgress = typeof run.progress_pct === "number";
-  $("runningProgressWrap").hidden = !hasProgress;
-  if (hasProgress) $("runningProgress").style.width = `${Math.min(100, run.progress_pct)}%`;
+  const started = new Date(run.started_at);
+  setRow("runningSince", Number.isFinite(started.getTime()) ? `Started ${fmtTime.format(started)} · ${duration(run.seconds_so_far)} so far` : "");
   let line = "";
   if (run.approx_line && run.total_lines) line = `Line ≈ ${fmtNumber.format(run.approx_line)} of ${fmtNumber.format(run.total_lines)}`;
-  else if (hasProgress) line = `${Math.round(run.progress_pct)}% done`;
   else if (run.total_lines) line = `${fmtNumber.format(run.total_lines)} lines`;
-  setText("runningLine", line);
-  const op = $("runningOperator"), name = operatorName(run.operator);
-  clear(op);
-  op.append("Operator: ", el("span", name ? { text: name } : { class: "not-recorded", text: "—" }));
+  setRow("runningLine", line);
+  const name = operatorName(run.operator);
+  setRow("runningOperator", name ? `Operator: ${name}` : "");
 }
 
 // Jobs started = completed + stopped early + machine faults + not finished.
@@ -662,15 +683,11 @@ let lastLive = 0, liveTimer = null;
 function applyLiveStatus(statusState, loadedFile, lastSeen) {
   const st = typeof statusState === "string" ? statusState.trim().toLowerCase() : "";
   const active = st === "running" || st === "printing" || st === "paused";
-  const card = $("runningNow");
-  if (card) {
-    card.hidden = !active;
+  if ($("runningSlot")) {
+    setRunningVisible(active);
     if (active) {
       const paused = st === "paused";
-      card.classList.toggle("is-paused", paused);
-      const pill = $("runningState");
-      pill.className = `pill ${paused ? "pill-paused" : "pill-running"}`;
-      pill.textContent = paused ? "Paused now" : "Running now";
+      setRunningState(paused);
       if (typeof loadedFile === "string" && loadedFile.trim()) setText("runningFile", loadedFile.trim());
       else if (!$("runningFile").textContent) setText("runningFile", "File not recorded");
       if (R.data && R.data.running_now) R.data.running_now.state = paused ? "paused" : "running";

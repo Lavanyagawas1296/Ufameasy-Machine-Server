@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="light">
 <title>Usage report</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="customer-assets/app.css?v=24">
-<script src="customer-assets/app.js?v=21" defer></script>
+<link rel="stylesheet" href="customer-assets/app.css?v=25">
+<script src="customer-assets/app.js?v=22" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main-content">Skip to content</a>
@@ -75,14 +75,17 @@
     </section>
     <p class="inline-error no-print" id="reportError" role="alert" hidden></p>
 
-    <section class="card running-card no-print" id="runningNow" hidden aria-label="Job running now">
-      <span class="pill pill-running" id="runningState">Running now</span>
-      <div class="running-file"><strong id="runningFile"></strong></div>
-      <span class="subtle" id="runningSince"></span>
-      <div class="progress" id="runningProgressWrap" hidden><div class="progress-bar" id="runningProgress"></div></div>
-      <span class="subtle" id="runningLine"></span>
-      <span class="running-operator subtle" id="runningOperator"></span>
-    </section>
+    <div class="running-slot no-print" id="runningSlot" hidden>
+      <div class="running-clip">
+        <section class="card running-card" id="runningNow" aria-label="Job running now">
+          <span class="pill pill-running" id="runningState">Running now</span>
+          <strong class="running-file" id="runningFile"></strong>
+          <span class="subtle" id="runningSince"></span>
+          <span class="subtle" id="runningLine"></span>
+          <span class="running-operator subtle" id="runningOperator"></span>
+        </section>
+      </div>
+    </div>
 
     <div class="report-body" id="reportBody">
       <section class="kpis" aria-label="Summary">
