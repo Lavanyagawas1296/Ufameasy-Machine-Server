@@ -200,9 +200,9 @@ a.button.is-disabled { pointer-events: none; }
 .kpi-value { grid-column: 2; font-size: 26px; font-weight: 600; line-height: 1.15; margin: 2px 0 4px; white-space: nowrap; }
 .kpi-sub {
   grid-column: 2; display: inline-block; justify-self: start;
-  font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; line-height: 1.3; padding: 3px 8px; border-radius: 10px;
   background: #F1F4F8; color: var(--muted);
-  max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  max-width: 100%; min-height: 20px;
 }
 .kpi-sub:empty, .kpi-sub + .kpi-sub { display: none; }
 .kpi .tone-good ~ .kpi-sub { background: var(--good-bg); color: var(--good); }
@@ -216,9 +216,9 @@ a.button.is-disabled { pointer-events: none; }
 /* Timeline */
 .timeline-card { order: 4; }
 .timeline-rows { display: grid; gap: 10px; }
-.timeline-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-items: center; }
+.timeline-row { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 4px 10px; align-items: center; }
 .day-label { font-size: 13px; font-weight: 600; white-space: nowrap; }
-.day-note { font-size: 12px; color: var(--muted); line-height: 1.25; }
+.day-note { grid-column: 2; font-size: 12px; color: var(--muted); line-height: 1.25; }
 .track { position: relative; height: 14px; background: var(--st-off); border: 1px solid var(--track-edge); border-radius: 999px; overflow: hidden; }
 .track.is-future { background: repeating-linear-gradient(135deg, #FFFFFF 0 4px, #E3E7ED 4px 5px); }
 .seg { position: absolute; top: 0; bottom: 0; min-width: 1px; }
@@ -227,7 +227,6 @@ a.button.is-disabled { pointer-events: none; }
 .st-idle { background: var(--st-idle); }
 .st-off { background: var(--st-off); border: 1px dashed #CBD5E1; }
 .fault { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--fault); }
-.timeline-axis > span { display: none; }
 .axis { position: relative; height: 16px; }
 .axis span { position: absolute; top: 0; transform: translateX(-50%); font-size: 0; color: var(--muted); }
 .axis span::after { content: attr(data-short); font-size: 12px; }
@@ -251,17 +250,15 @@ a.button.is-disabled { pointer-events: none; }
 .swatch { display: inline-block; width: 8px; height: 8px; border-radius: 999px; }
 .swatch-fault { background: var(--fault); width: 3px; height: 12px; border-radius: 0; }
 
-/* Tables -> Compact rows (<640px) */
+/* Sections order & shared table styles */
 .jobs-card { order: 5; }
 .freq-card { order: 6; }
 .about { order: 7; color: var(--muted); font-size: 12px; display: grid; gap: 2px; padding: 0 4px; }
 .about h2 { font-size: 12px; font-weight: 600; color: var(--muted); }
 .about ul { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
 
-.table-wrap { overflow: visible; }
+.table-wrap { overflow-x: auto; }
 .data-table { border-collapse: collapse; width: 100%; font-size: 14px; }
-.report-table, .report-table tbody, .report-table tfoot, .report-table tr, .report-table td { display: block; width: 100%; }
-.report-table colgroup, .report-table thead { display: none; }
 .file-button { border: 0; background: none; padding: 0; color: var(--navy); text-align: left; font: inherit; }
 .not-recorded { color: var(--muted); }
 .result { display: inline-block; border-radius: 999px; padding: 2px 9px; font-size: 12px; font-weight: 600; white-space: nowrap; }
@@ -274,56 +271,70 @@ a.button.is-disabled { pointer-events: none; }
 @media screen { .jobs-table.is-collapsed tbody tr.over-cap { display: none; } }
 .more-button { display: none; }
 
-.jobs-table tbody tr {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
-  padding: 12px 0; border-bottom: 1px solid var(--border);
-}
-.jobs-table tbody tr:last-child { border-bottom: 0; }
-.jobs-table tbody td { display: inline-flex; align-items: center; width: auto; padding: 0; font-size: 14px; }
-.jobs-table tbody td:nth-child(4) { order: 1; flex: 1 1 calc(100% - 110px); min-width: 0; font-weight: 600; }
-.jobs-table tbody td:nth-child(4) .file-button { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.jobs-table tbody td:nth-child(7) { order: 2; flex: 0 0 auto; margin-left: auto; }
-.jobs-table tbody td:nth-child(1) { order: 3; font-size: 12px; color: var(--muted); }
-.jobs-table tbody td:nth-child(2) { order: 4; font-size: 12px; color: var(--muted); }
-.jobs-table tbody td:nth-child(2)::before { content: "· "; margin-right: 4px; }
-.jobs-table tbody td:nth-child(3) { order: 5; font-size: 12px; color: var(--muted); }
-.jobs-table tbody td:nth-child(3)::before { content: "→ "; margin-right: 4px; }
-.jobs-table tbody td:nth-child(6) { order: 6; font-size: 12px; color: var(--muted); }
-.jobs-table tbody td:nth-child(6)::before { content: "· "; margin-right: 4px; }
-.jobs-table tbody td:nth-child(5) { order: 7; flex: 1 1 100%; font-size: 12px; color: var(--muted); }
-.jobs-table tbody td:nth-child(5)::before { content: "Operator: "; font-weight: 600; margin-right: 4px; }
-.jobs-table tbody td:nth-child(8) { order: 8; flex: 1 1 100%; font-size: 12px; color: var(--muted); }
-.jobs-table tbody td:nth-child(8)::before { content: "Reason: "; font-weight: 600; margin-right: 4px; }
-.jobs-table tbody td.is-empty { display: none; }
-.jobs-table tfoot tr.total-row { display: flex; justify-content: space-between; padding: 12px; border-radius: 16px; background: #F1F4F8; font-weight: 600; }
-.jobs-table tfoot tr.total-row td { width: auto; }
+/* Mobile-only card rows (<640px) */
+@media (max-width: 639px) {
+  .table-wrap { overflow: visible; }
+  .report-table, .report-table tbody, .report-table tfoot, .report-table tr, .report-table td,
+  #page-logs .data-table, #page-logs .data-table tbody, #page-logs .data-table tr, #page-logs .data-table td { display: block; width: 100%; }
+  .report-table colgroup, .report-table thead, #page-logs .data-table thead { display: none; }
 
-.freq-table tbody tr {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
-  padding: 12px 0; border-bottom: 1px solid var(--border);
-}
-.freq-table tbody tr:last-child { border-bottom: 0; }
-.freq-table tfoot tr.total-row {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
-  padding: 12px; border-radius: 16px; background: #F1F4F8; margin-top: 6px;
-}
-.freq-table tbody td, .freq-table tfoot tr.total-row td {
-  display: flex; flex-direction: column; gap: 2px; padding: 6px 4px;
-  border-radius: 10px; background: #F7F8FA; text-align: center;
-  font-size: 13px; font-weight: 600; min-width: 0;
-}
-.freq-table tfoot tr.total-row td { background: var(--card); }
-.freq-table tbody td:first-child, .freq-table tfoot tr.total-row td:first-child {
-  grid-column: 1 / -1; background: transparent; padding: 0 0 2px;
-  text-align: left; font-weight: 600; font-size: 14px;
-}
-.freq-table tbody td::before, .freq-table tfoot tr.total-row td::before {
-  content: attr(data-label); font-size: 11px; font-weight: 400; color: var(--muted);
-}
-.freq-table tbody td[data-short-label]::before { content: attr(data-short-label); }
-.freq-table tbody td:first-child::before, .freq-table tfoot tr.total-row td:first-child::before { display: none; }
+  .jobs-table tbody tr {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
+    padding: 12px 0; border-bottom: 1px solid var(--border);
+  }
+  .jobs-table tbody tr:last-child { border-bottom: 0; }
+  .jobs-table tbody td { display: inline-flex; align-items: center; width: auto; padding: 0; font-size: 14px; }
+  .jobs-table tbody td:nth-child(4) { order: 1; flex: 1 1 calc(100% - 110px); min-width: 0; font-weight: 600; }
+  .jobs-table tbody td:nth-child(4) .file-button { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .jobs-table tbody td:nth-child(7) { order: 2; flex: 0 0 auto; margin-left: auto; }
+  .jobs-table tbody td:nth-child(1) { order: 3; font-size: 12px; color: var(--muted); }
+  .jobs-table tbody td:nth-child(2) { order: 4; font-size: 12px; color: var(--muted); }
+  .jobs-table tbody td:nth-child(2)::before { content: "· "; margin-right: 4px; }
+  .jobs-table tbody td:nth-child(3) { order: 5; font-size: 12px; color: var(--muted); }
+  .jobs-table tbody td:nth-child(3)::before { content: "→ "; margin-right: 4px; }
+  .jobs-table tbody td:nth-child(6) { order: 6; font-size: 12px; color: var(--muted); }
+  .jobs-table tbody td:nth-child(6)::before { content: "· "; margin-right: 4px; }
+  .jobs-table tbody td:nth-child(5) { order: 7; flex: 1 1 100%; font-size: 12px; color: var(--muted); }
+  .jobs-table tbody td:nth-child(5)::before { content: "Operator: "; font-weight: 600; margin-right: 4px; }
+  .jobs-table tbody td:nth-child(8) { order: 8; flex: 1 1 100%; font-size: 12px; color: var(--muted); }
+  .jobs-table tbody td:nth-child(8)::before { content: "Reason: "; font-weight: 600; margin-right: 4px; }
+  .jobs-table tbody td.is-empty { display: none; }
+  .jobs-table tfoot tr.total-row { display: flex; justify-content: space-between; padding: 12px; border-radius: 16px; background: #F1F4F8; font-weight: 600; }
+  .jobs-table tfoot tr.total-row td { width: auto; }
 
-/* Logs tab (<640px) */
+  .freq-table tbody tr {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
+    padding: 12px 0; border-bottom: 1px solid var(--border);
+  }
+  .freq-table tbody tr:last-child { border-bottom: 0; }
+  .freq-table tfoot tr.total-row {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
+    padding: 12px; border-radius: 16px; background: #F1F4F8; margin-top: 6px;
+  }
+  .freq-table tbody td, .freq-table tfoot tr.total-row td {
+    display: flex; flex-direction: column; gap: 2px; padding: 6px 4px;
+    border-radius: 10px; background: #F7F8FA; text-align: center;
+    font-size: 13px; font-weight: 600; min-width: 0;
+  }
+  .freq-table tfoot tr.total-row td { background: var(--card); }
+  .freq-table tbody td:first-child, .freq-table tfoot tr.total-row td:first-child {
+    grid-column: 1 / -1; background: transparent; padding: 0 0 2px;
+    text-align: left; font-weight: 600; font-size: 14px;
+  }
+  .freq-table tbody td::before, .freq-table tfoot tr.total-row td::before {
+    content: attr(data-label); font-size: 11px; font-weight: 400; color: var(--muted);
+  }
+  .freq-table tbody td[data-short-label]::before { content: attr(data-short-label); }
+  .freq-table tbody td:first-child::before, .freq-table tfoot tr.total-row td:first-child::before { display: none; }
+
+  #page-logs .data-table tbody { display: grid; gap: 0; }
+  #page-logs .data-table tr { padding: 12px 0; border-bottom: 1px solid var(--border); display: grid; gap: 4px; }
+  #page-logs .data-table tr:last-child { border-bottom: 0; }
+  #page-logs .data-table td { padding: 0; font-size: 14px; }
+  #page-logs .data-table td:first-child, #page-logs .data-table td:nth-child(2) { font-size: 12px; color: var(--muted); }
+}
+
+/* Logs controls */
 .filters-row { display: flex; flex-direction: column; align-items: stretch; gap: 10px; margin-bottom: 12px; }
 .filters { display: flex; flex-direction: column; gap: 10px; }
 fieldset { border: 0; padding: 0; margin: 0; }
@@ -332,13 +343,6 @@ legend { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
 .table-actions { display: flex; gap: 8px; width: 100%; }
 .table-actions .button { flex: 1; }
 .table-footer { display: flex; flex-direction: column; gap: 8px; align-items: stretch; margin-top: 12px; }
-#page-logs .data-table, #page-logs .data-table tbody, #page-logs .data-table tr, #page-logs .data-table td { display: block; width: 100%; }
-#page-logs .data-table thead { display: none; }
-#page-logs .data-table tbody { display: grid; gap: 0; }
-#page-logs .data-table tr { padding: 12px 0; border-bottom: 1px solid var(--border); display: grid; gap: 4px; }
-#page-logs .data-table tr:last-child { border-bottom: 0; }
-#page-logs .data-table td { padding: 0; font-size: 14px; }
-#page-logs .data-table td:first-child, #page-logs .data-table td:nth-child(2) { font-size: 12px; color: var(--muted); }
 #loadMore { width: 100%; }
 
 /* Floating bottom nav */
@@ -372,30 +376,35 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
   .more-button { display: block; margin: 12px auto 0; }
   .mobile-bottom-nav { max-width: 420px; margin: 0 auto; }
 
-  /* Real tables with sticky light headers */
-  .table-wrap { overflow-x: auto; }
-  .report-table, #page-logs .data-table { display: table; width: 100%; }
-  .report-table colgroup { display: table-column-group; }
-  .report-table thead, #page-logs .data-table thead { display: table-header-group; }
-  .report-table tbody, #page-logs .data-table tbody { display: table-row-group; }
-  .report-table tfoot { display: table-footer-group; }
-  .report-table tr, #page-logs .data-table tr { display: table-row; padding: 0; border: 0; background: transparent; }
+  /* Real tables with fixed layout & sticky light headers */
+  .report-table, #page-logs .data-table { table-layout: fixed; width: 100%; }
   .report-table th, #page-logs .data-table th {
     position: sticky; top: 0; background: #F7F8FA; color: var(--muted);
     font-weight: 600; font-size: 12px; text-align: left; padding: 10px 12px; white-space: nowrap;
   }
   .report-table td, #page-logs .data-table td {
-    display: table-cell; width: auto; padding: 10px 12px;
-    border-top: 1px solid var(--border); border-bottom: 0; vertical-align: middle;
-    font-size: 14px; color: var(--text);
+    padding: 10px 12px; border-top: 1px solid var(--border);
+    vertical-align: middle; font-size: 14px; color: var(--text);
   }
-  .report-table td::before, #page-logs .data-table td::before { display: none !important; }
-  .jobs-table tbody td.is-empty { display: table-cell; }
-  .report-table tr.total-row td {
-    display: table-cell; border-top: 2px solid var(--border-strong);
-    background: #F7F8FA; font-weight: 600; text-align: left; border-radius: 0;
-  }
-  .jobs-table tbody td:nth-child(4) .file-button { font-weight: 400; text-decoration: underline; text-underline-offset: 2px; }
+  .jobs-table { min-width: 720px; }
+  .jobs-table .c-rdate { width: 80px; }
+  .jobs-table .c-rtime { width: 64px; }
+  .jobs-table .c-rfile { width: 24%; }
+  .jobs-table .c-roperator { width: 14%; }
+  .jobs-table .c-rrun { width: 88px; }
+  .jobs-table .c-rresult { width: 112px; }
+  .jobs-table .c-rreason { width: 20%; }
+  .jobs-table th:nth-child(6), .jobs-table td:nth-child(6) { text-align: right; }
+  .jobs-table td:nth-child(4) .file-button { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: underline; text-underline-offset: 2px; }
+  .jobs-table td.cell-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .freq-table { min-width: 520px; }
+  .freq-table .c-freq-file { width: 44%; }
+  .freq-table .c-freq-runs, .freq-table .c-freq-done, .freq-table .c-freq-stopped { width: 13%; }
+  .freq-table .c-freq-run { width: 17%; }
+  .freq-table th:nth-child(n+2), .freq-table td:nth-child(n+2) { text-align: right; }
+  .freq-table tr.total-row td { border-top: 2px solid var(--text); font-weight: 600; background: #F7F8FA; }
+  .jobs-table tr.total-row td { border-top: 2px solid var(--text); font-weight: 600; background: #F7F8FA; }
 }
 
 /* Desktop / Laptop (>=1024px) */
@@ -429,7 +438,6 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
   .card { padding: 24px; }
   .report-body { display: grid; gap: 20px; }
 
-  /* Toolbar card: Period selector + Download PDF/CSV/Print in one card above KPIs */
   .period-card {
     display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
     background: var(--card); border-radius: var(--radius); padding: 16px 24px; box-shadow: var(--shadow);
@@ -440,11 +448,10 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
   .period-actions { order: 0; width: auto; margin-left: auto; }
   #downloadPdf, #downloadCsv { flex: 0 0 auto; }
 
-  /* KPIs: 3x2 under 1280px */
   .kpis { order: 0; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
   .timeline-card, .jobs-card, .freq-card, .about { order: 0; }
   .timeline-row { grid-template-columns: 120px minmax(0, 1fr) 240px; gap: 14px; }
-  .timeline-axis > span { display: inline; }
+  .day-note { grid-column: auto; }
   .axis span.minor { display: inline; }
   .legend { justify-content: flex-start; gap: 16px; }
   .legend li:last-child { display: inline-flex; }
@@ -455,9 +462,13 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
   .toast { bottom: 20px; }
 }
 
-/* Wide Desktop (>=1280px): 6 KPIs in one row, Job history + File frequency side-by-side */
+/* Wide Desktop (>=1280px): 6 KPIs in one row */
 @media (min-width: 1280px) {
   .kpis { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+
+/* Ultra-wide (>=1600px): Job history + File frequency side-by-side */
+@media (min-width: 1600px) {
   .report-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpis, .timeline-card, .about { grid-column: 1 / -1; }
 }
