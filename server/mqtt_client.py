@@ -7,10 +7,16 @@ ingest side of the MQTT -> StateStore -> API architecture.
 """
 import asyncio
 import json
+import logging
+import os
 import re
 import threading
 import time
 import paho.mqtt.client as mqtt
+
+logger = logging.getLogger(__name__)
+
+from server.customer_config import MQTT_STATUS_FRESHNESS_S
 
 from server.db import (
     close_session,
@@ -165,6 +171,12 @@ def on_message(client, userdata, msg):
                     print(f"[RMC] Ignored out-of-order state: device={device_id} "
                           f"seq={data.get('seq')} current={updated.get('seq')}")
                     return
+                state.update_machine_status(
+                    device_id,
+                    status=updated.get("job_state"),
+                    progress=updated.get("progress"),
+                    source="rmc",
+                )
                 _broadcast({
                     "type": "rmc_state",
                     "device_id": device_id,
@@ -319,6 +331,16 @@ def on_message(client, userdata, msg):
             for key, value in data.items():
                 state.update_parameter(device_id, key, value)
             state.update_parameter(device_id, "_session_id", session_id)
+            # Runtime is the non-RMC live source.  Only fields actually sent by
+            # UFAMeasy are promoted; absent status/progress never get invented.
+            if "execution_state" in data or "progress_pct" in data:
+                state.update_machine_status(
+                    device_id,
+                    status=data.get("execution_state"),
+                    progress=data.get("progress_pct"),
+                    source="runtime",
+                    preserve_fresh_source_for_s=MQTT_STATUS_FRESHNESS_S,
+                )
 
             # Runtime messages contain only fast-changing values.  Persist the
             # merged state so replay retains the machine/config values too.
@@ -477,7 +499,22 @@ def start_mqtt():
 
     print("Starting MQTT...")
     mqtt_event_loop = asyncio.get_event_loop()
-    client.connect("localhost", 1883, 60)
+    host = os.getenv("MQTT_HOST", "localhost").strip() or "localhost"
+    try:
+        port = int(os.getenv("MQTT_PORT", "1883"))
+    except ValueError:
+        logger.warning("Invalid MQTT_PORT %r; falling back to 1883", os.getenv("MQTT_PORT"))
+        port = 1883
+    try:
+        client.connect(host, port, 60)
+    except Exception as exc:
+        logger.warning(
+            "MQTT broker %s:%s unavailable at startup (%s); retrying in background",
+            host,
+            port,
+            exc,
+        )
+        client.connect_async(host, port, 60)
     client.loop_start()
 
 

@@ -7,8 +7,11 @@ from datetime import timedelta
 from pathlib import Path
 
 
-POLL_CACHE_TTL_S = 2
+POLL_CACHE_TTL_S = 10
 OFFLINE_AFTER_S = 30
+# A received MQTT state is live only for this long.  Older snapshots are
+# deliberately presented as database fallbacks, not as a current connection.
+MQTT_STATUS_FRESHNESS_S = 30
 WINDOWS = {
     "24h": timedelta(hours=24),
     "7d": timedelta(days=7),
@@ -28,12 +31,17 @@ LOG_EVENT_ALLOWLIST = frozenset({
     "machine_disconnect",
 })
 LOG_SEVERITIES = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
-RATE_LIMIT_PER_MIN = 60
+RATE_LIMIT_PER_MIN = 240
 # One customer = one server install with a clean DB.
 # The device must be configured locally; it is never accepted from a request.
 CUSTOMER_DEVICE_ID = os.getenv("UFAM_CUSTOMER_DEVICE_ID", "").strip() or None
 TELEMETRY_TZ = os.getenv("TELEMETRY_TZ", "Asia/Kolkata").strip() or "Asia/Kolkata"
-TELEMETRY_DB_PATH = Path.home() / ".ufameasy" / "telemetry" / "ufameasy_sys.u5d"
+_telemetry_db_env = os.getenv("UFAM_TELEMETRY_DB", "").strip()
+TELEMETRY_DB_PATH = (
+    Path(_telemetry_db_env).expanduser()
+    if _telemetry_db_env
+    else (Path.home() / ".ufameasy" / "telemetry" / "ufameasy_sys.u5d")
+)
 # Optional trusted on-premise roots used only to backfill legacy files into
 # the server archive. Cloud deployments leave this unset and use uploads.
 LEGACY_GCODE_ROOTS = tuple(
@@ -45,10 +53,29 @@ GZIP_MIN_SIZE = 500
 
 
 def machine_label(device_id: str) -> str:
-    return os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or device_id
+    return os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or "Machine 01"
 
 
-REPORT_MAX_DAYS = 92
+DEFAULT_REPORT_MAX_DAYS = 366
+MAX_REPORT_MAX_DAYS = 3660
+
+
+def report_max_days() -> int:
+    """Maximum inclusive custom-report period, configurable for this install.
+
+    A year is the safe default: it allows useful annual reports without letting
+    an accidental date selection render an unbounded number of daily timeline
+    rows.  Larger on-premise histories can be enabled with
+    ``CUSTOMER_REPORT_MAX_DAYS`` (up to ten years).
+    """
+    raw = os.getenv("CUSTOMER_REPORT_MAX_DAYS", str(DEFAULT_REPORT_MAX_DAYS)).strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_REPORT_MAX_DAYS
+    return value if 1 <= value <= MAX_REPORT_MAX_DAYS else DEFAULT_REPORT_MAX_DAYS
+
+
 REPORT_MAX_JOBS = 500
 
 

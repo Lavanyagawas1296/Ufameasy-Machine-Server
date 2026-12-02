@@ -38,8 +38,10 @@ class CustomerApiTests(unittest.TestCase):
         with state.lock:
             self.saved_parameters = copy.deepcopy(state.parameters)
             self.saved_rmc_states = copy.deepcopy(state.rmc_states)
+            self.saved_machine_statuses = copy.deepcopy(state.machine_statuses)
             state.parameters.clear()
             state.rmc_states.clear()
+            state.machine_statuses.clear()
 
         config.TELEMETRY_DB_PATH = self.telemetry_path
         config.CUSTOMER_DEVICE_ID = "customer-test-device"
@@ -78,6 +80,8 @@ class CustomerApiTests(unittest.TestCase):
             state.parameters.update(self.saved_parameters)
             state.rmc_states.clear()
             state.rmc_states.update(self.saved_rmc_states)
+            state.machine_statuses.clear()
+            state.machine_statuses.update(self.saved_machine_statuses)
         customer_stats.clear_overview_cache()
         reset_rate_limits()
         self.temp_dir.cleanup()
@@ -270,6 +274,36 @@ class CustomerApiTests(unittest.TestCase):
 
         self.assertEqual(status["state"], "paused")
         self.assertEqual(status["last_seen"], "2026-11-06T12:00:00Z")
+
+    def test_overview_uses_fresh_mqtt_status(self):
+        now = datetime(2026, 11, 6, 12, 0, tzinfo=timezone.utc)
+        state.update_machine_status("customer-test-device", status="running", progress=42.5, observed_at=now)
+
+        overview = customer_stats.overview("customer-test-device", "7d", now=now)
+
+        self.assertEqual(overview["status"], {"state": "running", "last_seen": "2026-11-06T12:00:00Z"})
+        self.assertEqual(overview["progress"], 42.5)
+        self.assertEqual(overview["status_source"], "mqtt")
+
+    def test_overview_uses_db_when_mqtt_status_is_stale(self):
+        now = datetime(2026, 11, 6, 12, 0, tzinfo=timezone.utc)
+        self._add_event(1, now - timedelta(minutes=1), "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "idle"})
+        state.update_machine_status("customer-test-device", status="running", progress=42.5, observed_at=now - timedelta(seconds=31))
+
+        overview = customer_stats.overview("customer-test-device", "7d", now=now)
+
+        self.assertEqual(overview["status"]["state"], "idle")
+        self.assertIsNone(overview["progress"])
+        self.assertEqual(overview["status_source"], "db_fallback")
+
+    def test_overview_uses_db_on_boot_before_mqtt(self):
+        now = datetime(2026, 11, 6, 12, 0, tzinfo=timezone.utc)
+        self._add_event(1, now, "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "paused"})
+
+        overview = customer_stats.overview("customer-test-device", "7d", now=now)
+
+        self.assertEqual(overview["status"]["state"], "paused")
+        self.assertEqual(overview["status_source"], "db_fallback")
 
     def test_disconnect_event_overrides_stale_idle_state(self):
         now = datetime(2026, 11, 6, 12, 0, tzinfo=timezone.utc)
@@ -517,6 +551,184 @@ class CustomerApiTests(unittest.TestCase):
             capped = self.client.get("/api/customer/logs/download", headers=self.auth_headers)
         self.assertEqual(len(capped.text.splitlines()), 50_001)
         self.assertIn("10 Nov 2026, 21:02:11 IST", capped.text)
+
+    def test_customer_ws_init_and_broadcasts_exclude_internal_devices(self):
+        import sys
+        import types
+        from server import mqtt_client
+
+        if "dotenv" not in sys.modules:
+            try:
+                import dotenv  # noqa: F401
+            except ModuleNotFoundError:
+                stub = types.ModuleType("dotenv")
+                stub.load_dotenv = lambda *a, **kw: False
+                sys.modules["dotenv"] = stub
+
+        from server import main
+
+        internal_devices = ("machine_rohan", "ded_machine", "nidhi", "device_001", "sanjay")
+        saved_sessions = dict(mqtt_client._active_sessions)
+        with state.lock:
+            saved_rmc_files = copy.deepcopy(state.rmc_files)
+            for dev in internal_devices:
+                mqtt_client._active_sessions[dev] = f"sess-{dev}"
+                state.parameters[dev] = {"current_file": f"{dev}.gcode"}
+                state.rmc_states[dev] = {"job_state": "printing"}
+                state.rmc_files[dev] = [f"{dev}.gcode"]
+
+        try:
+            with patch.object(main, "CUSTOMER_MODE", True), patch.object(main, "_record_net_event"):
+                ws_client = TestClient(main.app)
+                ws_client.cookies.set(AUTH_COOKIE_NAME, create_access_token("customer-viewer"))
+                with ws_client.websocket_connect("/ws", headers={"origin": "http://testserver"}) as ws:
+                    init_raw = ws.receive_text()
+                    init_msg = json.loads(init_raw)
+                    self.assertEqual(set(init_msg.keys()), {"type", "device_id", "status", "loaded_file", "last_seen"})
+                    self.assertEqual(init_msg["type"], "customer_telemetry_update")
+                    self.assertEqual(init_msg["device_id"], "customer-test-device")
+                    for forbidden in (*internal_devices, "rmc_states", "rmc_files", "active_sessions", "sessions_data", "live_runtime"):
+                        self.assertNotIn(forbidden, init_raw)
+
+                    async def _exercise_broadcasts():
+                        await main.manager.broadcast({"type": "rmc_state", "device_id": "machine_rohan", "data": {"job_state": "printing"}})
+                        await main.manager.broadcast({"type": "session_start", "device_id": "customer-test-device", "session_id": "s1"})
+                        await main.manager.broadcast({"type": "customer_telemetry_update", "device_id": "nidhi"})
+                        await main.manager.broadcast({"type": "customer_telemetry_update", "device_id": "customer-test-device"})
+
+                    ws.portal.call(_exercise_broadcasts)
+                    bcast_raw = ws.receive_text()
+                    bcast_msg = json.loads(bcast_raw)
+                    self.assertEqual(set(bcast_msg.keys()), {"type", "device_id", "status", "loaded_file", "last_seen"})
+                    self.assertEqual(bcast_msg["type"], "customer_telemetry_update")
+                    self.assertEqual(bcast_msg["device_id"], "customer-test-device")
+                    for dev in internal_devices:
+                        self.assertNotIn(dev, bcast_raw)
+
+                    # Immediate Paused -> Running state change pushes /ws payload with new status and no other device.
+                    state.update_machine_status("customer-test-device", status="paused", source="rmc")
+                    cached_paused = customer_stats.overview("customer-test-device", "7d")
+                    self.assertEqual(cached_paused["status"]["state"], "paused")
+
+                    state.update_machine_status("customer-test-device", status="running", source="rmc")
+                    state.update_parameter("customer-test-device", "current_file", "part_run.gcode")
+
+                    async def _push_state_change():
+                        await main.manager.broadcast({"type": "rmc_state", "device_id": "customer-test-device", "data": {"job_state": "running"}})
+
+                    ws.portal.call(_push_state_change)
+                    state_raw = ws.receive_text()
+                    state_msg = json.loads(state_raw)
+                    self.assertEqual(state_msg["type"], "customer_telemetry_update")
+                    self.assertEqual(state_msg["device_id"], "customer-test-device")
+                    self.assertEqual(state_msg["status"], "running")
+                    self.assertEqual(state_msg["loaded_file"], "part_run.gcode")
+                    self.assertIsNotNone(state_msg["last_seen"])
+                    for dev in internal_devices:
+                        self.assertNotIn(dev, state_raw)
+
+                    # Cached overview must also overlay Paused -> Running immediately.
+                    overlaid = customer_stats.overview("customer-test-device", "7d")
+                    self.assertEqual(overlaid["status"]["state"], "running")
+                    self.assertEqual(overlaid["loaded_file"], "part_run.gcode")
+
+            with patch.object(main, "CUSTOMER_MODE", False), patch.object(main, "_record_net_event"):
+                op_client = TestClient(main.app)
+                op_client.cookies.set(AUTH_COOKIE_NAME, create_access_token("operator-viewer"))
+                with op_client.websocket_connect("/ws", headers={"origin": "http://testserver"}) as ws:
+                    op_init = json.loads(ws.receive_text())
+                    self.assertEqual(op_init["type"], "init")
+                    self.assertIn("machine_rohan", op_init["rmc_states"])
+        finally:
+            import gc
+            mqtt_client._active_sessions.clear()
+            mqtt_client._active_sessions.update(saved_sessions)
+            with state.lock:
+                state.rmc_files.clear()
+                state.rmc_files.update(saved_rmc_files)
+            gc.collect()
+
+    def test_single_flight_parallel_identical_requests_compute_once(self):
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        calls = 0
+        calls_lock = threading.Lock()
+        barrier = threading.Barrier(5)
+
+        def slow_history(device_id, window):
+            nonlocal calls
+            with calls_lock:
+                calls += 1
+            time.sleep(0.05)
+            return {"device_id": device_id, "window": window, "files": [], "total_runs": 1}
+
+        def hit_history(_idx):
+            barrier.wait(timeout=5)
+            return self.client.get("/api/customer/history?window=7d", headers=self.auth_headers)
+
+        with patch("server.customer_routes.customer_stats.customer_history", side_effect=slow_history):
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                responses = list(pool.map(hit_history, range(5)))
+
+        self.assertEqual(calls, 1)
+        for resp in responses:
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.json()["total_runs"], 1)
+
+        # Errors must not be cached.
+        customer_stats.clear_overview_cache()
+        with patch(
+            "server.customer_routes.customer_stats.customer_history",
+            side_effect=[customer_stats.CustomerDataError("down"), {"ok": True}],
+        ):
+            self.assertEqual(self.client.get("/api/customer/history?window=7d", headers=self.auth_headers).status_code, 503)
+            ok_resp = self.client.get("/api/customer/history?window=7d", headers=self.auth_headers)
+            self.assertEqual(ok_resp.status_code, 200)
+            self.assertEqual(ok_resp.json(), {"ok": True})
+
+    def test_new_telemetry_event_invalidates_shared_cache(self):
+        now = datetime.now(timezone.utc)
+        self._add_event(1, now, "AlarmEvent", {"message": "first"})
+        first = self.client.get("/api/customer/logs", headers=self.auth_headers)
+        second = self.client.get("/api/customer/logs", headers=self.auth_headers)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(len(first.json()), 1)
+        self.assertEqual(second.json(), first.json())
+
+        # Appending a new telemetry row advances latest_telemetry_event_id() and invalidates cache.
+        self._add_event(2, now, "AlarmEvent", {"message": "second"})
+        third = self.client.get("/api/customer/logs", headers=self.auth_headers)
+        self.assertEqual(third.status_code, 200)
+        self.assertEqual(len(third.json()), 2)
+
+        # Returning a copy: mutating cached_query result must not mutate _CACHE.
+        res1 = customer_stats.cached_query("customer-test-device", "overview", ("7d",), lambda: {"nested": [1]})
+        res1["nested"].append(99)
+        res2 = customer_stats.cached_query("customer-test-device", "overview", ("7d",), lambda: {"nested": [2]})
+        self.assertEqual(res2, {"nested": [1]})
+
+    def test_different_periods_and_params_get_separate_cache_entries(self):
+        self._add_event(1, datetime.now(timezone.utc), "AlarmEvent", {"message": "evt"}, severity="ERROR")
+        self.assertEqual(self.client.get("/api/customer/overview?window=24h", headers=self.auth_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/customer/overview?window=7d", headers=self.auth_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/customer/history?window=24h", headers=self.auth_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/customer/history?window=30d", headers=self.auth_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/customer/report?from=2026-11-01&to=2026-11-02", headers=self.auth_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/customer/report?from=2026-11-03&to=2026-11-04", headers=self.auth_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/customer/logs?severity=ERROR&limit=10", headers=self.auth_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/customer/logs?severity=WARNING&limit=20", headers=self.auth_headers).status_code, 200)
+
+        keys = set(customer_stats._CACHE.keys())
+        self.assertIn(("customer-test-device", "overview", ("24h",)), keys)
+        self.assertIn(("customer-test-device", "overview", ("7d",)), keys)
+        self.assertIn(("customer-test-device", "history", ("24h",)), keys)
+        self.assertIn(("customer-test-device", "history", ("30d",)), keys)
+        self.assertIn(("customer-test-device", "report", ("2026-11-01", "2026-11-02")), keys)
+        self.assertIn(("customer-test-device", "report", ("2026-11-03", "2026-11-04")), keys)
+        self.assertIn(("customer-test-device", "logs", ("ERROR", None, None, None, 10)), keys)
+        self.assertIn(("customer-test-device", "logs", ("WARNING", None, None, None, 20)), keys)
 
 
 if __name__ == "__main__":

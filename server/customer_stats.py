@@ -10,8 +10,8 @@ import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from threading import Lock
-from typing import Any
+from threading import Event, Lock
+from typing import Any, Callable, TypeVar
 
 from server import customer_config as config
 from server import db
@@ -23,7 +23,20 @@ class CustomerDataError(Exception):
     """Raised when the customer API's read-only telemetry source is unavailable."""
 
 
-_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+T = TypeVar("T")
+
+
+class _InflightSlot:
+    __slots__ = ("event", "result", "error")
+
+    def __init__(self) -> None:
+        self.event = Event()
+        self.result: Any = None
+        self.error: BaseException | None = None
+
+
+_CACHE: dict[tuple[Any, ...], tuple[float, int | None, Any]] = {}
+_INFLIGHT: dict[tuple[Any, ...], _InflightSlot] = {}
 _CACHE_LOCK = Lock()
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$", re.IGNORECASE)
 _UPLOAD_PREFIX_RE = re.compile(r"^[0-9a-f]{12}_", re.IGNORECASE)
@@ -32,9 +45,67 @@ _CONTROLLER_GCODE_RE = re.compile(r"^ufameasy_gcode_[\w-]+\.gcd$", re.IGNORECASE
 
 
 def clear_overview_cache() -> None:
-    """Clear cached overview data; used by tests and safe operational reloads."""
+    """Clear cached customer query data; used by tests and safe operational reloads."""
     with _CACHE_LOCK:
         _CACHE.clear()
+
+
+def cached_query(
+    device_id: str,
+    route: str,
+    params: tuple[Any, ...],
+    compute: Callable[[], T],
+) -> T:
+    """Return a deep copy of a cached payload, or compute once under single-flight.
+
+    An entry is valid only while ``latest_telemetry_event_id()`` is unchanged and
+    its age is strictly below ``config.POLL_CACHE_TTL_S``.  Errors are never cached.
+    """
+    key = (device_id, route, params)
+    latest_id = latest_telemetry_event_id()
+    now_mono = time.monotonic()
+    slot_to_wait: _InflightSlot | None = None
+    owner_slot: _InflightSlot | None = None
+
+    with _CACHE_LOCK:
+        cached = _CACHE.get(key)
+        if cached is not None:
+            cached_at, cached_event_id, payload = cached
+            if (
+                cached_event_id == latest_id
+                and (now_mono - cached_at) < config.POLL_CACHE_TTL_S
+            ):
+                return copy.deepcopy(payload)
+        existing = _INFLIGHT.get(key)
+        if existing is not None:
+            slot_to_wait = existing
+        else:
+            owner_slot = _InflightSlot()
+            _INFLIGHT[key] = owner_slot
+
+    if slot_to_wait is not None:
+        slot_to_wait.event.wait()
+        if slot_to_wait.error is not None:
+            raise slot_to_wait.error
+        return copy.deepcopy(slot_to_wait.result)
+
+    assert owner_slot is not None
+    try:
+        result = compute()
+        stored = copy.deepcopy(result)
+        cached_at = time.monotonic()
+        with _CACHE_LOCK:
+            _CACHE[key] = (cached_at, latest_id, stored)
+            owner_slot.result = stored
+        return copy.deepcopy(stored)
+    except BaseException as exc:
+        owner_slot.error = exc
+        raise
+    finally:
+        with _CACHE_LOCK:
+            if _INFLIGHT.get(key) is owner_slot:
+                _INFLIGHT.pop(key, None)
+        owner_slot.event.set()
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -213,9 +284,10 @@ def _connection_state_values() -> list[tuple[datetime, int, str]]:
 # "failed" = the workbench ended the job itself (E-stop, lost controller, start failure).
 _JOB_END_STATUSES = frozenset({"stopped", "completed", "aborted", "failed"})
 _JOB_FILE_KEYS = ("gcode_file", "file_name", "current_file", "file")
-UNKNOWN_OPERATOR = "Unknown"
+UNKNOWN_OPERATOR = "—"
 # Legacy `user` values that name no person (workbench fallbacks before/without login).
-_NO_OPERATOR_VALUES = frozenset({"", "unknown", "system"})
+# "master" is the DEV bypass account; it names nobody real.
+_NO_OPERATOR_VALUES = frozenset({"", "unknown", "system", "master"})
 _MAX_OPERATOR_LEN = 64
 
 
@@ -245,20 +317,29 @@ def _clean_operator(value: object) -> str | None:
 
 
 def _legacy_user_name(value: object) -> str | None:
-    """Name part of the workbench's legacy ``user`` field, "name (Role)"."""
+    """Name part of the workbench's legacy ``user`` field, strip trailing role suffix.
+
+    Strips a trailing ``\\s*\\([^)]*\\)$`` group (e.g. `` (Operator)``) so that
+    ``"alice (Operator)"`` becomes ``"alice"``.  ``"master (Master)"`` → ``"master"``
+    which is in ``_NO_OPERATOR_VALUES`` and therefore returns ``None``.
+    """
     if not isinstance(value, str):
         return None
-    text = value.strip()
-    if text.endswith(")") and " (" in text:
-        text = text.rsplit(" (", 1)[0]
+    text = re.sub(r'\s*\([^)]*\)$', '', value.strip())
     return _clean_operator(text)
 
 
 def _job_operator(*payloads: dict[str, Any]) -> str:
-    """Operator of a job: ``operator`` (frozen at Start), else legacy ``user``, else Unknown.
+    """Operator of a job: ``operator`` (frozen at Start), else legacy ``user``, else ``"—"``.
 
     Pass the start event first: the person who pressed Start owns the job, even
     if someone else is logged in when it ends.
+
+    Resolution order (first non-empty value wins):
+    1. ``operator`` field of each payload (checked first payload first).
+    2. ``user`` field with trailing role suffix stripped via ``\\s*\\([^)]*\\)$``.
+    Values that are ``""``, ``"master"``, or ``"Unknown"`` (case-insensitive)
+    are treated as empty.  Returns ``"—"`` when nothing resolves.
     """
     for payload in payloads:
         name = _clean_operator(payload.get("operator"))
@@ -354,7 +435,7 @@ def _job_runs() -> list[dict[str, Any]]:
                 ended_at=timestamp,
                 status=status,
                 file_name=_real_file_name(run["_reported_file"], payload, start_payload),
-                operator=_job_operator(start_payload, payload),
+                operator=_job_operator(start_payload),
                 run_seconds=elapsed if elapsed is not None else max(0.0, (timestamp - run["started_at"]).total_seconds()),
                 reason=_job_reason(status, payload),
             )
@@ -473,6 +554,35 @@ def device_status(device_id: str, *, now: datetime | None = None) -> dict[str, s
     return {"state": state_name or "unknown", "last_seen": iso_utc(timestamp)}
 
 
+def live_device_status(device_id: str, *, now: datetime | None = None) -> dict[str, Any]:
+    """Use a fresh MQTT snapshot, otherwise return the established DB state."""
+    now_utc = _as_utc(now or datetime.now(timezone.utc))
+    live = state.get_machine_status(device_id)
+    received = parse_server_timestamp(live.get("ts"))
+    if received is not None and (now_utc - received).total_seconds() <= config.MQTT_STATUS_FRESHNESS_S:
+        return {
+            "status": {"state": live.get("status", "unknown"), "last_seen": iso_utc(received)},
+            "progress": live.get("progress"),
+            "ts": iso_utc(received),
+            "status_source": "mqtt",
+        }
+    fallback = device_status(device_id, now=now_utc)
+    return {
+        "status": fallback,
+        "progress": None,
+        "ts": fallback["last_seen"],
+        "status_source": "db_fallback",
+    }
+
+
+def seed_machine_status(device_id: str) -> None:
+    """Prime memory from telemetry without presenting the seed as live MQTT."""
+    fallback = device_status(device_id)
+    timestamp = parse_server_timestamp(fallback["last_seen"])
+    if timestamp is not None:
+        state.update_machine_status(device_id, status=fallback["state"], source="db_seed", observed_at=timestamp)
+
+
 def loaded_file(device_id: str) -> str | None:
     del device_id
     values = _state_change_values("current_file")
@@ -482,26 +592,70 @@ def loaded_file(device_id: str) -> str | None:
     return file_basename(value) if isinstance(value, str) and value.strip() else None
 
 
-def overview(device_id: str, window: str, *, now: datetime | None = None) -> dict[str, Any]:
-    key = (device_id, window)
-    monotonic_now = time.monotonic()
-    with _CACHE_LOCK:
-        cached = _CACHE.get(key)
-        if cached and monotonic_now - cached[0] < config.POLL_CACHE_TTL_S:
-            return copy.deepcopy(cached[1])
-    now_utc = _as_utc(now or datetime.now(timezone.utc))
-    data = {
-        "server_time": iso_utc(now_utc),
+def customer_ws_status(device_id: str | None) -> dict[str, Any]:
+    """Build the single-device live status payload for customer /ws messages."""
+    if not device_id:
+        return {"type": "customer_telemetry_update"}
+    try:
+        live = live_device_status(device_id)
+        status_info = live.get("status") or {}
+        status_state = status_info.get("state") or "unknown"
+        last_seen = status_info.get("last_seen") or live.get("ts")
+    except CustomerDataError:
+        status_state = "unknown"
+        last_seen = None
+    current_file = state.get_parameters(device_id).get("current_file")
+    if isinstance(current_file, str) and current_file.strip() and current_file.strip().lower() != "unknown":
+        file_name: str | None = file_basename(current_file)
+    else:
+        try:
+            file_name = cached_query(device_id, "loaded_file", (), lambda: loaded_file(device_id))
+        except CustomerDataError:
+            file_name = None
+    return {
+        "type": "customer_telemetry_update",
         "device_id": device_id,
-        "machine_label": os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or device_id,
-        "status": device_status(device_id, now=now_utc),
-        "loaded_file": loaded_file(device_id),
-        "machine_hours": _machine_hours_from_odometer(),
-        "machine_hours_scope": "server",
-        "jobs": job_summary(window, now=now_utc),
+        "status": status_state,
+        "loaded_file": file_name,
+        "last_seen": last_seen,
     }
-    with _CACHE_LOCK:
-        _CACHE[key] = (monotonic_now, copy.deepcopy(data))
+
+
+def overview(device_id: str, window: str, *, now: datetime | None = None) -> dict[str, Any]:
+    params = (window,) if now is None else (window, iso_utc(_as_utc(now)))
+
+    def _compute() -> dict[str, Any]:
+        now_utc = _as_utc(now or datetime.now(timezone.utc))
+        result = {
+            "server_time": iso_utc(now_utc),
+            "device_id": device_id,
+            "machine_label": os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or device_id,
+            "loaded_file": loaded_file(device_id),
+            "machine_hours": _machine_hours_from_odometer(),
+            "machine_hours_scope": "server",
+            "jobs": job_summary(window, now=now_utc),
+        }
+        result.update(live_device_status(device_id, now=now_utc))
+        return result
+
+    data = cached_query(device_id, "overview", params, _compute)
+    # Always overlay fresh in-memory MQTT status (e.g. Paused -> Running) without DB scans.
+    now_utc = _as_utc(now or datetime.now(timezone.utc))
+    live = state.get_machine_status(device_id)
+    received = parse_server_timestamp(live.get("ts"))
+    if received is not None and (now_utc - received).total_seconds() <= config.MQTT_STATUS_FRESHNESS_S:
+        data.update({
+            "status": {"state": live.get("status", "unknown"), "last_seen": iso_utc(received)},
+            "progress": live.get("progress"),
+            "ts": iso_utc(received),
+            "status_source": "mqtt",
+        })
+    elif data.get("status_source") == "mqtt":
+        # Cached MQTT snapshot aged past freshness; recompute fallback.
+        data.update(live_device_status(device_id, now=now_utc))
+    current_file = state.get_parameters(device_id).get("current_file")
+    if isinstance(current_file, str) and current_file.strip() and current_file.strip().lower() != "unknown":
+        data["loaded_file"] = file_basename(current_file)
     return data
 
 

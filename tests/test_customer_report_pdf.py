@@ -75,14 +75,14 @@ class UsageReportPdfTests(unittest.TestCase):
         conn.close()
         self.next_id += 1
 
-    def _jobs(self, count, *, results=("completed",)):
+    def _jobs(self, count, *, results=("completed",), operator="asha"):
         start = datetime(DAY.year, DAY.month, DAY.day, 9, 0, tzinfo=IST)
         self._event(start - timedelta(minutes=5), "MachineConnectionEvent", {"state": "connected"})
         for index in range(count):
             begin = start + timedelta(minutes=8 * index)
             result = results[index % len(results)]
             job = {"job_id": f"j{index}", "gcode_file": f"part_{index}.gcode"}
-            self._event(begin, "PrintJobEvent", {"status": "started", "operator": "asha", **job})
+            self._event(begin, "PrintJobEvent", {"status": "started", "operator": operator, **job})
             self._event(begin, "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "running"})
             end = {"status": result, "elapsed_seconds": 300.0, **job}
             if result == "failed":
@@ -102,38 +102,140 @@ class UsageReportPdfTests(unittest.TestCase):
         startxref = int(re.search(rb"startxref\n(\d+)", document).group(1))
         self.assertTrue(document[startxref:].startswith(b"xref"))
 
-    def test_one_upright_a4_page_for_1_15_and_60_jobs(self):
-        for count in (1, 15, 60):
+    def test_one_upright_a4_page_for_1_10_22_25_and_60_jobs(self):
+        for count in (1, 10, 22, 25, 60):
             with self.subTest(jobs=count):
                 self.tearDown()
                 self.setUp()
                 self._jobs(count)
                 rep, document = self._render()
-                self.assertEqual(len(rep["jobs"]), count)
+                self.assertEqual(len(rep["files"]), count)
+                self.assertEqual(len(rep["runs"]), count)
                 self.assert_one_a4_page(document)
                 text = page_text(document)
-                self.assertEqual(text.count(" min\n") >= min(count, 15), True)
-                if count > 15:
-                    self.assertIn(f"+ {count - 15} more jobs in the CSV download", text)
+                self.assertLess(text.index("Job history"), text.index("File frequency"))
+                self.assertNotIn("Each file shown once", text)
+                self.assertIn(f"Total: {count} {'file' if count == 1 else 'files'}", text)
+                self.assertIn(f"Total: {count} {'run' if count == 1 else 'runs'}", text)
+                self.assertIn(pdf.fmt_duration(count * 300), text)
+                if count <= 10:
+                    self.assertNotIn("(see CSV)", text)
                 else:
-                    self.assertNotIn("more jobs in the CSV download", text)
-                self.assertIn(f"Total: {count} {'job' if count == 1 else 'jobs'}", text)
+                    match = re.search(r"\+(\d+) more runs? \(see CSV\)", text)
+                    self.assertIsNotNone(match, f"Expected '+N more runs (see CSV)' in:\n{text}")
+                    self.assertGreater(int(match.group(1)), 0)
+
+    def test_6_files_and_15_runs_and_overflow_totals_match(self):
+        start = datetime(DAY.year, DAY.month, DAY.day, 9, 0, tzinfo=IST)
+        self._event(start - timedelta(minutes=5), "MachineConnectionEvent", {"state": "connected"})
+        runs_per_file = [4, 3, 2, 2, 2, 2]   # 6 files, 15 runs total
+        total_seconds = 0
+        run_idx = 0
+        for file_idx, n_runs in enumerate(runs_per_file):
+            for r in range(n_runs):
+                begin = start + timedelta(minutes=8 * run_idx)
+                secs = 180.0 + 60.0 * file_idx
+                status = "stopped" if (file_idx == 1 and r == 0) else "completed"
+                job = {"job_id": f"f{file_idx}-r{r}", "gcode_file": f"freq_{file_idx}.gcode"}
+                self._event(begin, "PrintJobEvent", {"status": "started", **job})
+                self._event(begin, "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "running"})
+                self._event(begin + timedelta(minutes=2), "PrintJobEvent", {"status": status, "elapsed_seconds": secs, **job})
+                self._event(begin + timedelta(minutes=2), "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "idle"})
+                total_seconds += int(secs)
+                run_idx += 1
+
+        rep, document = self._render()
+        self.assertEqual(len(rep["files"]), 6)
+        self.assertEqual(len(rep["runs"]), 15)
+        self.assertEqual([f["runs"] for f in rep["files"]], [4, 3, 2, 2, 2, 2])
+        self.assertEqual(rep["job_total_run_seconds"], total_seconds)
+        self.assert_one_a4_page(document)
+        text = page_text(document)
+        self.assertLess(text.index("Job history"), text.index("File frequency"))
+        for file_idx in range(6):
+            self.assertIn(f"freq_{file_idx}.gcode", text)
+        self.assertNotIn("(see CSV)", text)
+        self.assertIn("Total: 6 files", text)
+        self.assertIn("Total: 15 runs", text)
+        self.assertIn(pdf.fmt_duration(total_seconds), text)
+
+        # Adding 10 more runs on freq_0 -> still 6 files, now 25 runs: history overflows with '+N more runs (see CSV)'.
+        for extra in range(10):
+            begin = start + timedelta(minutes=8 * run_idx)
+            job = {"job_id": f"extra-{extra}", "gcode_file": "freq_0.gcode"}
+            self._event(begin, "PrintJobEvent", {"status": "started", **job})
+            self._event(begin, "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "running"})
+            self._event(begin + timedelta(minutes=2), "PrintJobEvent", {"status": "completed", "elapsed_seconds": 180.0, **job})
+            self._event(begin + timedelta(minutes=2), "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "idle"})
+            total_seconds += 180
+            run_idx += 1
+
+        rep2, doc2 = self._render()
+        self.assertEqual(len(rep2["files"]), 6)
+        self.assertEqual(len(rep2["runs"]), 25)
+        self.assert_one_a4_page(doc2)
+        text2 = page_text(doc2)
+        self.assertIn("Total: 6 files", text2)
+        self.assertIn("Total: 25 runs", text2)
+        self.assertIn(pdf.fmt_duration(total_seconds), text2)
+        match = re.search(r"\+(\d+) more runs? \(see CSV\)", text2)
+        self.assertIsNotNone(match, f"Expected '+N more runs (see CSV)' in:\n{text2}")
+        self.assertGreater(int(match.group(1)), 0)
+
+    def test_25_files_includes_all_in_frequency_and_more_runs_in_history(self):
+        start = datetime(DAY.year, DAY.month, DAY.day, 9, 0, tzinfo=IST)
+        self._event(start - timedelta(minutes=5), "MachineConnectionEvent", {"state": "connected"})
+        total_seconds = 0
+        total_runs = 0
+        for index in range(25):
+            runs_for_file = 2 if index < 5 else 1
+            secs_per_run = 60.0 * (index + 1)
+            for r in range(runs_for_file):
+                begin = start + timedelta(minutes=10 * index + 4 * r)
+                result = "stopped" if index == 0 and r == 0 else "completed"
+                job = {"job_id": f"f{index}-r{r}", "gcode_file": f"part_{index:02d}.gcode"}
+                self._event(begin, "PrintJobEvent", {"status": "started", **job})
+                self._event(begin, "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "running"})
+                self._event(begin + timedelta(minutes=2), "PrintJobEvent", {"status": result, "elapsed_seconds": secs_per_run, **job})
+                self._event(begin + timedelta(minutes=2), "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "idle"})
+                total_seconds += int(secs_per_run)
+                total_runs += 1
+
+        rep, document = self._render()
+        self.assert_one_a4_page(document)
+        text = page_text(document)
+
+        self.assertEqual(len(rep["files"]), 25)
+        self.assertEqual(len(rep["runs"]), 30)
+        self.assertEqual(rep["job_total_run_seconds"], total_seconds)
+        for index in range(25):
+            self.assertIn(f"part_{index:02d}.gcode", text)
+        self.assertIn("Total: 25 files", text)
+        self.assertIn("Total: 30 runs", text)
+        self.assertIn(pdf.fmt_duration(total_seconds), text)
+        self.assertIn(f"\n{total_runs}\n", text)
+        match = re.search(r"\+(\d+) more runs? \(see CSV\)", text)
+        self.assertIsNotNone(match, f"Expected '+N more runs (see CSV)' in:\n{text}")
+        self.assertGreater(int(match.group(1)), 0)
 
     def test_page_wording_header_and_footer(self):
         self._jobs(3, results=("completed", "stopped", "failed"))
         _rep, document = self._render(DAY, DAY + timedelta(days=1))
         text = page_text(document)
-        for expected in ("Usage report", "How the machine was used in the selected period.",
+        for expected in ("Usage report", "Run time, jobs and faults for the selected period.",
                          "Machine: ", "Router (Bay 3)", "Period: ", "10 Nov 2026 to 11 Nov 2026",
-                         "Generated: ", "11 Nov 2026, 12:00 IST", "Reviewed by:", "Date:",
-                         "jobs started", "stopped before the end", "Machine faults",
-                         "emergency stop or lost connection", "Parts completed", "Operator",
-                         "Stopped by operator", "Emergency stop active", "Machine fault",
-                         "Running", "Paused", "Idle", "Off", "Times are in IST. Run time excludes paused time."):
+                         "Generated: ", "11 Nov 2026, 12:00 IST", "Jobs started", "Stopped before the end", "Machine faults",
+                         "Emergency stop or lost", "Parts completed", "Operator",
+                         "Stopped by oper", "Emergency stop", "Machine fault",
+                         "Running", "Paused", "Idle", "Off",
+                         "File frequency", "Runs", "Completed", "Stopped", "Total run time",
+                         "Job history", "Date", "Start", "End", "Run time", "Result", "Reason",
+                         "Excludes paused time."):
             self.assertIn(expected, text)
         for removed in ("sign-ins", "operator names are turned off", "Not reported by UFAMeasy",
                         "set on the server", "own log", "M0", "E-stop", "device_001",
-                        "utilisation", "shift time", "Shift time counted", "LOGO"):
+                        "utilisation", "shift time", "Shift time counted", "LOGO",
+                        "Each file shown once"):
             self.assertNotIn(removed, text)
 
     def test_logo_is_drawn_from_the_svg(self):
@@ -147,20 +249,20 @@ class UsageReportPdfTests(unittest.TestCase):
         self.assertEqual(ops.count(b"\nf"), 4)                 # four filled shapes
 
     def test_operator_not_recorded_when_server_sends_none(self):
-        self._jobs(1)
+        self._jobs(1, operator="")
         rep = report.usage_report("device_001", DAY, DAY, now=NOW)
-        self.assertNotIn("operator", rep["jobs"][0])        # CUSTOMER_SHOW_OPERATOR is off
+        self.assertNotIn("operator", rep["jobs"][0])        # no non-empty operator and CUSTOMER_SHOW_OPERATOR is off
         text = page_text(pdf.render(rep))
-        self.assertIn("Not recorded", text)
+        self.assertIn("—", text)   # empty operator displays as em-dash
         self.assertNotIn("asha", text)
 
     def test_jobs_run_equals_completed_plus_stopped_plus_faults(self):
         self._jobs(10, results=("completed", "completed", "stopped", "aborted", "failed"))
         rep, _document = self._render()
         counts = pdf.job_counts(rep)
-        self.assertEqual(counts, {"started": 10, "completed": 4, "stopped": 4, "faults": 2, "running": 0, "no_end": 0})
+        self.assertEqual(counts, {"started": 10, "completed": 4, "stopped": 4, "faults": 2, "running": 0, "paused": 0, "no_end": 0})
         self.assertEqual(counts["started"], counts["completed"] + counts["stopped"] + counts["faults"]
-                         + counts["running"] + counts["no_end"])
+                         + counts["running"] + counts["paused"] + counts["no_end"])
         self.assertIn("40% of jobs started", page_text(pdf.render(rep)))
 
     def test_wording_helpers(self):
@@ -179,17 +281,32 @@ class UsageReportPdfTests(unittest.TestCase):
         self.assertIsNone(pdf.reason_text({"result": "unrecorded", "reason": ""}))
         self.assertEqual(pdf.reason_text({"result": "completed", "reason": ""}), "")
 
+    def test_paused_active_job_is_rendered_as_paused(self):
+        started = datetime(DAY.year, DAY.month, DAY.day, 11, 20, tzinfo=IST)
+        job = {"job_id": "paused", "gcode_file": "paused.gcode"}
+        self._event(started - timedelta(minutes=1), "MachineConnectionEvent", {"state": "connected"})
+        self._event(started, "PrintJobEvent", {"status": "started", **job})
+        self._event(started, "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "running"})
+        self._event(started + timedelta(minutes=15), "StateChangedEvent", {"parameter_key": "execution_state", "new_value": "paused"})
+
+        # Include the current day so the live state is part of the report.
+        rep, document = self._render(DAY, DAY + timedelta(days=1))
+
+        self.assertEqual(rep["jobs"][0]["result"], "paused")
+        self.assertEqual(rep["jobs"][0]["frequency"], 1)
+        self.assertGreaterEqual(page_text(document).count("Paused"), 2)  # row and timeline legend
+
     def test_month_uses_day_by_day_bars_on_one_page(self):
         self._jobs(4)
         _rep, document = self._render(date(2026, 10, 12), DAY)       # 30 days
         self.assert_one_a4_page(document)
-        self.assertIn("Each bar shows one day's shift hours (09:00–18:00).", page_text(document))
+        self.assertIn("Timeline shows 09:00-18:00 shift. Notes cover full day.", page_text(document))
 
     def test_section_titles_match_the_page(self):
         page = (Path(__file__).resolve().parent.parent / "customer_ui" / "index.html").read_text(encoding="utf-8")
-        titles = re.findall(r'<h2 id="(?:timelineTitle|jobsTitle|aboutTitle)">([^<]+)</h2>', page)
+        titles = re.findall(r'<h2 id="(?:timelineTitle|freqTitle|jobsTitle|aboutTitle)">([^<]+)</h2>', page)
         cards = re.findall(r'<article class="card kpi[^"]*"><h2>([^<]+)</h2>', page)
-        self.assertEqual(len(titles), 3)
+        self.assertEqual(len(titles), 4)
         self._jobs(1)
         text = page_text(self._render()[1])
         for title in titles + cards:

@@ -11,6 +11,7 @@ import logging
 import os
 import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
@@ -86,6 +87,15 @@ async def lifespan(app: FastAPI):
         logger.info("Starting in customer mode")
     init_db()
     mark_rmc_inflight_unknown()
+    if CUSTOMER_MODE:
+        from server import customer_config, customer_stats
+        from server.db import ensure_telemetry_db
+        ensure_telemetry_db(customer_config.TELEMETRY_DB_PATH)
+        if customer_config.CUSTOMER_DEVICE_ID:
+            try:
+                customer_stats.seed_machine_status(customer_config.CUSTOMER_DEVICE_ID)
+            except customer_stats.CustomerDataError:
+                pass
     start_mqtt()
     telemetry_task = asyncio.create_task(_customer_telemetry_notifications()) if CUSTOMER_MODE else None
     try:
@@ -102,8 +112,66 @@ CUSTOMER_MODE = os.getenv("CUSTOMER_MODE", "0").lower() in {"1", "true", "yes", 
 _docs_enabled = not CUSTOMER_MODE and os.getenv("UFAMEASY_DOCS") == "1"
 
 
+_raw_manager_broadcast = manager.broadcast
+_last_customer_ws_state: tuple[str | None, Any, Any] | None = None
+
+
+def _customer_ws_payload() -> dict[str, Any]:
+    from server import customer_config as config
+    from server import customer_stats
+
+    return customer_stats.customer_ws_status(config.CUSTOMER_DEVICE_ID)
+
+
+def _customer_state_key(payload: dict[str, Any]) -> tuple[str | None, Any, Any]:
+    return (payload.get("device_id"), payload.get("status"), payload.get("loaded_file"))
+
+
+async def _customer_filtered_broadcast(data: dict) -> None:
+    global _last_customer_ws_state
+    if not CUSTOMER_MODE:
+        await _raw_manager_broadcast(data)
+        return
+    from server import customer_config as config
+
+    if not isinstance(data, dict):
+        return
+    msg_type = data.get("type")
+    device_id = data.get("device_id")
+    if msg_type == "customer_telemetry_update":
+        if device_id is not None and device_id != config.CUSTOMER_DEVICE_ID:
+            return
+        payload = await asyncio.to_thread(_customer_ws_payload)
+        _last_customer_ws_state = _customer_state_key(payload)
+        await _raw_manager_broadcast(payload)
+        return
+
+    # Immediately push live state transitions (e.g. Paused -> Running) for the customer device
+    # without leaking any other device or non-customer rmc/session payloads.
+    is_state_change = (
+        msg_type in {"rmc_state", "file_update"}
+        or (
+            msg_type == "runtime_update"
+            and isinstance(data.get("data"), dict)
+            and ("execution_state" in data["data"] or "current_file" in data["data"])
+        )
+    )
+    if not is_state_change or not config.CUSTOMER_DEVICE_ID or device_id != config.CUSTOMER_DEVICE_ID:
+        return
+    payload = await asyncio.to_thread(_customer_ws_payload)
+    state_key = _customer_state_key(payload)
+    if state_key == _last_customer_ws_state:
+        return
+    _last_customer_ws_state = state_key
+    await _raw_manager_broadcast(payload)
+
+
+manager.broadcast = _customer_filtered_broadcast
+
+
 async def _customer_telemetry_notifications() -> None:
-    """Push a small signal whenever UFAMeasy appends a telemetry event."""
+    """Push a small signal whenever UFAMeasy appends a telemetry event or state changes."""
+    global _last_customer_ws_state
     from server import customer_stats
 
     last_event_id: int | None = None
@@ -112,6 +180,14 @@ async def _customer_telemetry_notifications() -> None:
             latest = await asyncio.to_thread(customer_stats.latest_telemetry_event_id)
             if last_event_id is not None and latest is not None and latest > last_event_id:
                 await manager.broadcast({"type": "customer_telemetry_update"})
+            else:
+                payload = await asyncio.to_thread(_customer_ws_payload)
+                state_key = _customer_state_key(payload)
+                if _last_customer_ws_state is not None and state_key != _last_customer_ws_state:
+                    _last_customer_ws_state = state_key
+                    await _raw_manager_broadcast(payload)
+                elif _last_customer_ws_state is None:
+                    _last_customer_ws_state = state_key
             if latest is not None:
                 last_event_id = latest
         except Exception:
@@ -188,7 +264,11 @@ async def customer_mode_middleware(request: Request, call_next):
     if not CUSTOMER_MODE:
         return await call_next(request)
     path = request.url.path
-    allowed = path in {"/", "/login", "/logout", "/health", "/customer", "/customer/"} or path.startswith("/customer-assets/") or path.startswith("/api/customer/")
+    allowed = (
+        path in {"/", "/login", "/logout", "/health", "/customer", "/customer/", "/api/ingest/events"}
+        or path.startswith("/customer-assets/")
+        or path.startswith("/api/customer/")
+    )
     if not allowed:
         return Response(status_code=404, headers={"Cache-Control": "no-store"})
     response = await call_next(request)
@@ -462,39 +542,43 @@ async def websocket_endpoint(websocket: WebSocket):
     )
     await asyncio.sleep(0.1)
     try:
-        sessions_data = {}
-        live_runtime = {}
-        active_items = list(_active_sessions.items())
-        # SQLite lookups run in the default executor (as other blocking routes
-        # do); each call opens its own connection inside the worker thread.
-        loop = asyncio.get_running_loop()
-        session_rows = await loop.run_in_executor(
-            None, lambda: [get_session_by_id(sid) for _, sid in active_items]
-        )
-        for (device_id, session_id), row in zip(active_items, session_rows):
-            row = row or {}
-            # Overlay the live current_file from state (updated by file_update MQTT)
-            live_file = state.get_parameters(device_id).get("current_file")
-            if live_file and live_file.lower() != "unknown":
-                row = dict(row)
-                row["file_name"] = live_file
-            sessions_data[device_id] = row
-            live_runtime[device_id] = state.get_parameters(device_id)
+        if CUSTOMER_MODE:
+            payload = await asyncio.to_thread(_customer_ws_payload)
+            await websocket.send_text(json.dumps(payload))
+        else:
+            sessions_data = {}
+            live_runtime = {}
+            active_items = list(_active_sessions.items())
+            # SQLite lookups run in the default executor (as other blocking routes
+            # do); each call opens its own connection inside the worker thread.
+            loop = asyncio.get_running_loop()
+            session_rows = await loop.run_in_executor(
+                None, lambda: [get_session_by_id(sid) for _, sid in active_items]
+            )
+            for (device_id, session_id), row in zip(active_items, session_rows):
+                row = row or {}
+                # Overlay the live current_file from state (updated by file_update MQTT)
+                live_file = state.get_parameters(device_id).get("current_file")
+                if live_file and live_file.lower() != "unknown":
+                    row = dict(row)
+                    row["file_name"] = live_file
+                sessions_data[device_id] = row
+                live_runtime[device_id] = state.get_parameters(device_id)
 
-        all_known_devices = set(
-            list(_active_sessions.keys()) + list(state.parameters.keys()) + list(state.rmc_states.keys())
-        )
-        rmc_states = {did: state.get_rmc_state(did) for did in all_known_devices}
-        rmc_files = {did: state.get_rmc_files(did) for did in all_known_devices}
+            all_known_devices = set(
+                list(_active_sessions.keys()) + list(state.parameters.keys()) + list(state.rmc_states.keys())
+            )
+            rmc_states = {did: state.get_rmc_state(did) for did in all_known_devices}
+            rmc_files = {did: state.get_rmc_files(did) for did in all_known_devices}
 
-        await websocket.send_text(json.dumps({
-            "type": "init",
-            "active_sessions": _active_sessions,
-            "sessions_data": sessions_data,
-            "live_runtime": live_runtime,
-            "rmc_states": rmc_states,
-            "rmc_files": rmc_files,
-        }))
+            await websocket.send_text(json.dumps({
+                "type": "init",
+                "active_sessions": _active_sessions,
+                "sessions_data": sessions_data,
+                "live_runtime": live_runtime,
+                "rmc_states": rmc_states,
+                "rmc_files": rmc_files,
+            }))
     except Exception:
         pass
     try:
@@ -514,3 +598,5 @@ async def websocket_endpoint(websocket: WebSocket):
 if not CUSTOMER_MODE:
     app.include_router(router)
 app.include_router(customer_router)
+from server.ingest_routes import ingest_router
+app.include_router(ingest_router)

@@ -13,7 +13,8 @@ _telemetry_index_lock = Lock()
 
 
 def get_conn():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=5)
+    conn.execute("PRAGMA busy_timeout=5000")
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -47,10 +48,47 @@ def ensure_telemetry_timestamp_index(db_path: Path) -> None:
             conn.close()
 
 
+def ensure_telemetry_db(db_path: Path) -> None:
+    """Create the server-side telemetry SQLite DB with WAL and indexes if missing."""
+    path = Path(db_path).expanduser()
+    if path.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=5)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS telemetry_events (
+                id INTEGER PRIMARY KEY,
+                event_id TEXT,
+                timestamp TEXT,
+                category TEXT,
+                severity TEXT,
+                source TEXT,
+                session_id TEXT,
+                event_type TEXT,
+                payload TEXT
+            )
+            """
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_telemetry_event_id ON telemetry_events(event_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_telemetry_timestamp ON telemetry_events(timestamp)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def init_db():
     RMC_FILES_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS param_snapshots (

@@ -4,9 +4,11 @@
 const $ = (id) => document.getElementById(id);
 const api = (path) => `api/customer/${path}`;
 const TZ = "Asia/Kolkata";
-const MAX_JOB_ROWS = 15;          // the printed / PDF report shows the 15 newest jobs
+const MAX_RUN_ROWS = 15;          // on-screen job history collapses after 15 runs until "Show all runs" is clicked
 const TIMELINE_ROW_DAYS = 7;      // longer periods are drawn as one bar per day
-const MAX_PERIOD_DAYS = 92;
+// This matches the server's safe default.  The first report response supplies
+// the install-specific CUSTOMER_REPORT_MAX_DAYS value when it is customised.
+const DEFAULT_MAX_PERIOD_DAYS = 366;
 const DEBOUNCE_MS = 300;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -37,7 +39,7 @@ function todayIso() { return fmtIsoDate.format(new Date()); }
 
 // Dates read the same everywhere (page, print, PDF): "17 Nov 2026"; times "14:19".
 function fmtDay(iso) { const [y, m, d] = iso.split("-").map(Number); return `${d} ${MONTHS[m - 1]} ${y}`; }
-function fmtWeekdayDay(iso) { return `${WEEKDAYS[calendarDate(iso).getUTCDay()]} ${fmtDay(iso)}`; }
+function fmtWeekdayDay(iso) { return `${WEEKDAYS[calendarDate(iso).getUTCDay()]}, ${fmtDay(iso)}`; }
 function fmtDate(date) { return fmtDay(fmtIsoDate.format(date)); }
 function fmtDateTime(date) { return `${fmtDate(date)}, ${fmtTime.format(date)}`; }
 function fmtPeriod(period) { return period.from === period.to ? fmtDay(period.from) : `${fmtDay(period.from)} to ${fmtDay(period.to)}`; }
@@ -72,7 +74,7 @@ function setPressed(groupId, attr, value) {
 // ---------------------------------------------------------------- report state
 // The report follows the period: choosing a period or changing a date reloads it
 // after a short pause. Download PDF, Print and Download CSV always use that period.
-const R = { period: "week", from: "", to: "", data: null, allJobs: false, timer: null, debounce: null, loading: false, missed: 0, seq: 0, abort: null, printWhenReady: false, valid: true };
+const R = { period: "week", from: "", to: "", data: null, allRuns: false, timer: null, debounce: null, loading: false, missed: 0, seq: 0, abort: null, printWhenReady: false, valid: true, maxPeriodDays: DEFAULT_MAX_PERIOD_DAYS };
 
 function presetRange(period) {
   const today = todayIso();
@@ -143,7 +145,7 @@ function customRange() {
   if (!from || !to) message = "Choose both a From and a To date.";
   else if (to < from) message = "The To date must be on or after the From date.";
   else if (to > todayIso()) message = "The To date cannot be in the future.";
-  else if (daysBetween(from, to) + 1 > MAX_PERIOD_DAYS) message = `Choose a period of ${MAX_PERIOD_DAYS} days or less.`;
+  else if (daysBetween(from, to) + 1 > R.maxPeriodDays) message = `Choose a period of ${R.maxPeriodDays} days or less.`;
   dateError(message);
   setActionsEnabled(!message);
   return message ? null : [from, to];
@@ -162,7 +164,7 @@ function queueReport(from, to) {
   if (from === R.from && to === R.to && R.data && !R.loading && !R.debounce) return;
   R.from = from;
   R.to = to;
-  R.allJobs = false;
+  R.allRuns = false;
   updateDownloadLinks();
   setLoading(true);
   clearTimeout(R.debounce);
@@ -182,13 +184,16 @@ async function loadReport({ quiet = false } = {}) {
     const response = await request(`${api("report")}?${reportQuery()}`, { signal: controller.signal });
     if (seq !== R.seq || needsLogin(response)) return;
     if (response.status === 400) {
-      reportError(`This period cannot be shown. Choose up to ${MAX_PERIOD_DAYS} days, ending today or earlier.`);
+      reportError(`This period cannot be shown. Choose up to ${R.maxPeriodDays} days, ending today or earlier.`);
       R.printWhenReady = false;
       return;
     }
     if (!response.ok) throw new Error(String(response.status));
     const data = await response.json();
     if (seq !== R.seq) return;
+    if (Number.isInteger(data.max_period_days) && data.max_period_days > 0) {
+      R.maxPeriodDays = data.max_period_days;
+    }
     R.data = data;
     R.missed = 0;
     $("offlineNotice").hidden = true;
@@ -198,7 +203,11 @@ async function loadReport({ quiet = false } = {}) {
     if (seq !== R.seq) return;             // replaced by a newer request
     R.missed += 1;
     R.printWhenReady = false;
-    if (R.data) $("offlineNotice").hidden = R.missed < 2;
+    if (R.data) {
+      const savedAt = fmtTime.format(new Date(R.data.generated_at));
+      setText("offlineNotice", `Connection lost. Showing last saved data from ${savedAt} IST.`);
+      $("offlineNotice").hidden = R.missed < 2;
+    }
     else reportError("Could not load the report. Try again.");
   } finally {
     if (seq === R.seq) {
@@ -212,7 +221,8 @@ async function loadReport({ quiet = false } = {}) {
 
 function scheduleRefresh() {
   clearTimeout(R.timer);
-  // Only a period that includes today changes while you watch it.
+  // Only a period that includes today changes while you watch it, and skip background tabs.
+  if (document.hidden) return;
   if (R.to >= todayIso()) R.timer = setTimeout(() => loadReport({ quiet: true }), R.missed ? 60000 : 30000);
 }
 
@@ -220,22 +230,20 @@ function scheduleRefresh() {
 // Wording and numbers match the PDF (server/customer_report_pdf.py).
 function renderReport(d) {
   const generated = new Date(d.generated_at);
-  setText("machineName", d.machine_label || "—");
-  setText("freshness", `· Updated ${fmtTime.format(generated)} IST`);
-  setText("printMachine", d.machine_label || "—");
+  const machineName = d.machine_label || d.machine_name || "Machine 01";
+  setText("machineName", machineName);
+  setText("freshness", `Last updated ${fmtTime.format(generated)} IST`);
+  setText("printMachine", machineName);
   setText("printPeriod", fmtPeriod(d.period));
   setText("printGenerated", `${fmtDateTime(generated)} IST`);
-  const shift = `${d.shift.start}–${d.shift.end}`;
-  setText("aboutTimeline", d.days.length <= TIMELINE_ROW_DAYS
-    ? `The timeline shows shift hours (${shift}); the notes on the right cover the whole day.`
-    : `Each bar shows one day's shift hours (${shift}).`);
   renderRunning(d);
   renderKpis(d);
   renderTimeline(d);
+  renderFrequency(d);
   renderJobs(d);
 }
 
-function operatorName(name) { return typeof name === "string" && name && name !== "Unknown" ? name : null; }
+function operatorName(name) { return typeof name === "string" && name && name !== "—" ? name : null; }
 
 function renderRunning(d) {
   const run = d.running_now, card = $("runningNow");
@@ -258,31 +266,35 @@ function renderRunning(d) {
   setText("runningLine", line);
   const op = $("runningOperator"), name = operatorName(run.operator);
   clear(op);
-  op.append("Operator: ", el("span", name ? { text: name } : { class: "not-recorded", text: "Not recorded" }));
+  op.append("Operator: ", el("span", name ? { text: name } : { class: "not-recorded", text: "—" }));
 }
 
 // Jobs started = completed + stopped early + machine faults + not finished.
 // jobs_summary.stopped_early counts every early end, faults included.
 function jobCounts(d) {
   const s = d.jobs_summary;
-  const running = d.jobs.filter((job) => job.result === "running").length;
+  const source = d.runs || d.jobs || [];
+  const running = source.filter((job) => job.result === "running").length;
+  const paused = source.filter((job) => job.result === "paused").length;
   return {
     started: s.count + s.not_closed,
     completed: s.completed,
     stopped: Math.max(0, s.stopped_early - s.faults),
     faults: s.faults,
     running,
-    noEnd: Math.max(0, s.not_closed - running),
+    paused,
+    noEnd: Math.max(0, s.not_closed - running - paused),
   };
 }
 
 function renderKpis(d) {
   const t = d.totals, c = jobCounts(d);
   setText("kpiRun", duration(t.running_seconds));
-  setText("kpiRunSub", `Paused ${duration(t.paused_seconds)} · idle ${duration(t.idle_seconds)}`);
+  setText("kpiRunSub", `Paused ${duration(t.paused_seconds)} · Idle ${duration(t.idle_seconds)}`);
   setText("kpiJobs", fmtNumber.format(c.started));
   const notFinished = [];
   if (c.running) notFinished.push(`${c.running} still running`);
+  if (c.paused) notFinished.push(`${c.paused} still paused`);
   if (c.noEnd) notFinished.push(`${c.noEnd} with no end recorded`);
   setText("kpiJobsSub", notFinished.length ? `incl. ${notFinished.join(" and ")}` : "");
   setText("kpiDone", fmtNumber.format(c.completed));
@@ -309,6 +321,12 @@ function renderTimeline(d) {
   const box = $("timeline");
   clear(box);
   setText("timelineHint", `Shift hours ${d.shift.start}–${d.shift.end}`);
+  const hasActivity = d.days.some((day) => day.running_seconds || day.paused_seconds || day.idle_seconds || day.faults.length);
+  if (!hasActivity) {
+    box.className = "timeline";
+    box.append(el("p", { class: "empty-state", text: "No activity in this period.", title: "No activity = no data in shift hours." }));
+    return;
+  }
   if (d.days.length <= TIMELINE_ROW_DAYS) renderTimelineRows(box, d);
   else renderTimelineBars(box, d);
 }
@@ -343,9 +361,16 @@ function renderTimelineRows(box, d) {
   const step = span > 12 * 60 ? 120 : 60;
   for (let t = Math.ceil(start / 60) * 60; t <= end; t += step) {
     const pos = (t - start) / span;
-    const label = el("span", { text: `${String(Math.floor(t / 60) % 24).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}` });
-    if (pos <= 0.001) label.className = "first";
-    else if (pos >= 0.999) label.className = "last";
+    const hr = Math.floor(t / 60) % 24;
+    const isMajor = (t % 180 === 0) || pos <= 0.001 || pos >= 0.999;
+    const hh = String(hr).padStart(2, "0");
+    const label = el("span", {
+      text: `${hh}:${String(t % 60).padStart(2, "0")}`,
+      class: isMajor ? "" : "minor",
+      "data-short": hh,
+    });
+    if (pos <= 0.001) label.classList.add("first");
+    else if (pos >= 0.999) label.classList.add("last");
     label.style.left = `${pos * 100}%`;
     axis.append(label);
   }
@@ -415,11 +440,12 @@ const RESULT_VIEW = {
   aborted: ["Stopped early", "result-stopped"],
   failed: ["Machine fault", "result-failed"],
   running: ["Running", "result-running"],
+  paused: ["Paused", "result-paused"],
   unrecorded: ["No end recorded", "result-unrecorded"],
   open: ["No end recorded", "result-unrecorded"],
 };
 
-// Why a job ended: "" when nothing applies (completed or running), null when not recorded.
+// Why a job ended: "" when nothing applies (completed, running or paused), null when not recorded.
 function reasonText(job) {
   if (job.result === "stopped" || job.result === "aborted") return "Stopped by operator";
   if (job.result === "failed") {
@@ -430,11 +456,12 @@ function reasonText(job) {
   return "";
 }
 
-function mutedCell(text, extra = "") { return el("td", { class: `not-recorded ${extra}`.trim(), text }); }
+function jobCell(label, props = {}, children = []) { return el("td", { "data-label": label, ...props }, children); }
+function mutedCell(text, extra = "", label = "") { return jobCell(label, { class: `not-recorded ${extra}`.trim(), text }); }
 
 function fileCell(job) {
-  if (!job.file_name) return mutedCell("Not recorded", "file-cell");
-  const td = el("td", { class: "file-cell" });
+  if (!job.file_name) return mutedCell("Not recorded", "file-cell", "File");
+  const td = jobCell("File", { class: "file-cell" });
   if (job.available) {
     const button = el("button", { class: "file-button", type: "button", text: job.display_name, title: "Preview this G-code file" });
     button.addEventListener("click", () => viewFile(job.file_name, button));
@@ -445,42 +472,76 @@ function fileCell(job) {
   return td;
 }
 
-function renderJobs(d) {
-  const body = $("jobsBody"), foot = $("jobsFoot"), jobs = d.jobs;
+function renderFrequency(d) {
+  const body = $("freqBody"), foot = $("freqFoot");
+  const files = [...(d.files || [])].sort((a, b) => (b.runs - a.runs) || (b.total_seconds - a.total_seconds) || a.display_name.localeCompare(b.display_name));
   clear(body);
   clear(foot);
-  const shown = R.allJobs ? jobs : jobs.slice(0, MAX_JOB_ROWS);
-  shown.forEach((job, index) => {
-    const [label, cls] = RESULT_VIEW[job.result] || [job.result, "result-unrecorded"];
-    const start = new Date(job.started_at), operator = operatorName(job.operator), reason = reasonText(job);
-    body.append(el("tr", { class: index >= MAX_JOB_ROWS ? "over-cap" : null }, [
-      el("td", { class: "nowrap", text: fmtDate(start) }),
-      operator ? el("td", { class: "cell-clip", text: operator, title: operator }) : mutedCell("Not recorded"),
-      fileCell(job),
-      el("td", { class: "nowrap", text: fmtTime.format(start) }),
-      job.ended_at ? el("td", { class: "nowrap", text: fmtTime.format(new Date(job.ended_at)) }) : mutedCell("—", "nowrap"),
-      job.result === "running" ? mutedCell("—", "nowrap") : el("td", { class: "nowrap", text: duration(job.run_seconds) }),
-      el("td", {}, el("span", { class: `result ${cls}`, text: label })),
-      reason ? el("td", { class: "cell-clip", text: reason, title: reason }) : mutedCell(reason === null ? "Not recorded" : "—"),
+  files.forEach((file) => {
+    body.append(el("tr", {}, [
+      fileCell(file),
+      jobCell("Runs", { class: "nowrap", text: fmtNumber.format(file.runs) }),
+      jobCell("Completed", { class: "nowrap", text: fmtNumber.format(file.done) }),
+      jobCell("Stopped", { class: "nowrap", text: fmtNumber.format(file.stopped) }),
+      jobCell("Total run time", { class: "nowrap", "data-short-label": "Time", text: duration(file.total_seconds) }),
     ]));
   });
-  const hidden = jobs.length - MAX_JOB_ROWS;
-  if (hidden > 0) {
-    foot.append(el("tr", { class: "more-row print-only" }, el("td", { colspan: "8", text: `+ ${fmtNumber.format(hidden)} more ${hidden === 1 ? "job" : "jobs"} in the CSV download` })));
-  }
-  if (jobs.length) {
-    const total = jobs.reduce((sum, job) => sum + (job.result === "running" ? 0 : Number(job.run_seconds) || 0), 0);
+  if (files.length) {
+    const totalRuns = files.reduce((sum, f) => sum + (Number(f.runs) || 0), 0);
+    const totalDone = files.reduce((sum, f) => sum + (Number(f.done) || 0), 0);
+    const totalStopped = files.reduce((sum, f) => sum + (Number(f.stopped) || 0), 0);
+    const totalSeconds = files.reduce((sum, f) => sum + (Number(f.total_seconds) || 0), 0);
     foot.append(el("tr", { class: "total-row" }, [
-      el("td", { colspan: "3", text: `Total: ${plural(jobs.length, "job")}` }),
-      el("td", { colspan: "2" }),
+      el("td", { text: `Total: ${plural(files.length, "file")}` }),
+      el("td", { class: "nowrap", "data-label": "Runs", text: fmtNumber.format(totalRuns) }),
+      el("td", { class: "nowrap", "data-label": "Completed", text: fmtNumber.format(totalDone) }),
+      el("td", { class: "nowrap", "data-label": "Stopped", text: fmtNumber.format(totalStopped) }),
+      el("td", { class: "nowrap", "data-label": "Time", text: duration(totalSeconds) }),
+    ]));
+  }
+  $("freqEmpty").hidden = files.length > 0;
+  setText("freqHint", files.length ? "Sorted by runs" : "");
+}
+
+function renderJobs(d) {
+  const body = $("jobsBody"), foot = $("jobsFoot"), table = $("jobsTable");
+  const runs = d.runs || [];
+  clear(body);
+  clear(foot);
+  runs.forEach((run, index) => {
+    const [label, cls] = RESULT_VIEW[run.result] || [run.result, "result-unrecorded"];
+    const start = new Date(run.started_at), operator = operatorName(run.operator), reason = reasonText(run);
+    body.append(el("tr", { class: index >= MAX_RUN_ROWS ? "over-cap" : null }, [
+      jobCell("Date", { class: "nowrap", text: fmtDate(start) }),
+      jobCell("Start", { class: "nowrap", text: fmtTime.format(start) }),
+      run.ended_at ? jobCell("End", { class: "nowrap", text: fmtTime.format(new Date(run.ended_at)) }) : mutedCell("—", "nowrap", "End"),
+      fileCell(run),
+      operator ? jobCell("Operator", { class: "cell-clip", text: operator, title: operator }) : mutedCell("—", "is-empty", "Operator"),
+      jobCell("Run time", { class: "nowrap", text: duration(run.run_seconds) }),
+      jobCell("Result", {}, el("span", { class: `result ${cls}`, text: label })),
+      reason ? jobCell("Reason", { class: "cell-clip", text: reason, title: reason }) : mutedCell(reason === null ? "Not recorded" : "—", reason === null ? "" : "is-empty", "Reason"),
+    ]));
+  });
+  table.classList.toggle("is-collapsed", !R.allRuns && runs.length > MAX_RUN_ROWS);
+  if (runs.length) {
+    const total = Number.isFinite(Number(d.job_total_run_seconds))
+      ? Number(d.job_total_run_seconds)
+      : runs.reduce((sum, run) => sum + (Number(run.run_seconds) || 0), 0);
+    foot.append(el("tr", { class: "total-row" }, [
+      el("td", { colspan: "5", text: `Total: ${plural(runs.length, "run")}` }),
       el("td", { class: "nowrap", colspan: "3", text: duration(total) }),
     ]));
   }
-  $("jobsEmpty").hidden = jobs.length > 0;
+  $("jobsEmpty").hidden = runs.length > 0;
   const more = $("moreJobs");
-  more.hidden = jobs.length <= MAX_JOB_ROWS;
-  more.textContent = R.allJobs ? "Show fewer jobs" : `Show all ${plural(jobs.length, "job")}`;
-  setText("jobsHint", d.jobs_truncated ? `Latest ${fmtNumber.format(jobs.length)} jobs, newest first` : "Newest first");
+  more.hidden = runs.length <= MAX_RUN_ROWS;
+  more.textContent = R.allRuns ? "Show fewer runs" : "Show all runs";
+  const mobileToggle = $("mobileJobsToggle");
+  if (mobileToggle) {
+    mobileToggle.hidden = runs.length <= MAX_RUN_ROWS;
+    mobileToggle.textContent = R.allRuns ? "Newest" : "All runs";
+  }
+  setText("jobsHint", runs.length ? "Each run shown, newest first" : "");
 }
 
 // ---------------------------------------------------------------- print
@@ -525,14 +586,17 @@ async function viewFile(name, trigger) {
 }
 
 // ---------------------------------------------------------------- logs page
-const L = { range: "7d", severity: "", cursor: null };
+const L = { range: "week", severity: "", cursor: null, seq: 0, abort: null };
 const fmtLogTime = { format: fmtDateTime };   // "17 Nov 2026, 14:19"
 
-function istValue(value) { if (!value) return ""; return `${value.length === 16 ? `${value}:00` : value}+05:30`; }
+function istValue(value, endOfDay = false) {
+  if (!value) return "";
+  return `${value}T${endOfDay ? "23:59:59" : "00:00:00"}+05:30`;
+}
 function logBounds() {
-  if (L.range === "custom") return { from: istValue($("logsFrom").value), to: istValue($("logsTo").value) };
-  const end = new Date(), start = new Date(end.getTime() - ({ "24h": 24, "7d": 168, "30d": 720 }[L.range] || 168) * 3600 * 1000);
-  return { from: start.toISOString(), to: end.toISOString() };
+  if (L.range === "custom") return { from: istValue($("logsFrom").value), to: istValue($("logsTo").value, true) };
+  const [from, to] = presetRange(L.range);
+  return { from: istValue(from), to: istValue(to, true) };
 }
 function logParams(cursor = "") {
   const b = logBounds(), p = new URLSearchParams({ limit: "50", from: b.from, to: b.to });
@@ -546,28 +610,37 @@ function customLogsValid() { const f = $("logsFrom").value, t = $("logsTo").valu
 
 async function loadLogs(append = false) {
   if (currentPage() !== "logs") return;
+  if (L.abort) L.abort.abort();
+  const seq = ++L.seq, controller = new AbortController();
+  L.abort = controller;
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
   logsError();
   updateLogsDownload();
   try {
-    const response = await request(`${api("logs")}?${logParams(append ? L.cursor : "")}`);
-    if (needsLogin(response)) return;
+    const response = await request(`${api("logs")}?${logParams(append ? L.cursor : "")}`, { signal: controller.signal });
+    if (seq !== L.seq || needsLogin(response)) return;
     if (!response.ok) throw new Error();
     const rows = await response.json();
+    if (seq !== L.seq) return;
     L.cursor = response.headers.get("X-Next-Cursor");
     const body = $("logsBody");
     if (!append) clear(body);
     for (const row of rows) {
       body.append(el("tr", {}, [
-        el("td", { class: "nowrap", text: row.time ? fmtLogTime.format(new Date(row.time)) : "—" }),
-        el("td", { text: row.severity }),
-        el("td", { text: row.message || "" }),
+        el("td", { class: "nowrap", "data-label": "Time", text: row.time ? fmtLogTime.format(new Date(row.time)) : "—" }),
+        el("td", { "data-label": "Severity", text: row.severity }),
+        el("td", { "data-label": "Message", text: row.message || "" }),
       ]));
     }
     $("logsEmpty").hidden = body.children.length > 0;
-    setText("logsState", `${body.children.length} events${L.cursor ? "" : " · No more events"}`);
+    setText("logsState", `${body.children.length} events`);
     $("loadMore").hidden = !L.cursor;
   } catch {
+    if (seq !== L.seq) return;
     logsError("Could not load logs. Try again.");
+  } finally {
+    clearTimeout(timeoutId);
+    if (seq === L.seq) L.abort = null;
   }
 }
 
@@ -586,25 +659,81 @@ function route() {
 }
 
 let lastLive = 0, liveTimer = null;
+function applyLiveStatus(statusState, loadedFile, lastSeen) {
+  const st = typeof statusState === "string" ? statusState.trim().toLowerCase() : "";
+  const active = st === "running" || st === "printing" || st === "paused";
+  const card = $("runningNow");
+  if (card) {
+    card.hidden = !active;
+    if (active) {
+      const paused = st === "paused";
+      card.classList.toggle("is-paused", paused);
+      const pill = $("runningState");
+      pill.className = `pill ${paused ? "pill-paused" : "pill-running"}`;
+      pill.textContent = paused ? "Paused now" : "Running now";
+      if (typeof loadedFile === "string" && loadedFile.trim()) setText("runningFile", loadedFile.trim());
+      else if (!$("runningFile").textContent) setText("runningFile", "File not recorded");
+      if (R.data && R.data.running_now) R.data.running_now.state = paused ? "paused" : "running";
+    } else if (R.data) {
+      R.data.running_now = null;
+    }
+  }
+  if (lastSeen) {
+    const parsed = new Date(lastSeen);
+    if (Number.isFinite(parsed.getTime())) setText("freshness", `Last updated ${fmtTime.format(parsed)} IST`);
+  }
+}
+async function refreshOverviewOnce() {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await request(api("overview"), { signal: controller.signal });
+    if (needsLogin(response) || !response.ok) return;
+    const data = await response.json();
+    applyLiveStatus(data.status && data.status.state, data.loaded_file, (data.status && data.status.last_seen) || data.server_time);
+  } catch { /* ignore transient reconnect fetch errors */ } finally {
+    clearTimeout(timeoutId);
+  }
+}
 function onTelemetryUpdate() {
-  // Debounced: a busy machine writes many events; refresh at most every 10 s.
+  // Debounced: a busy machine writes many events; refresh report/history at most every 10 s.
   if (liveTimer) return;
   const wait = Math.max(0, 10000 - (Date.now() - lastLive));
   liveTimer = setTimeout(() => {
     liveTimer = null;
     lastLive = Date.now();
-    if (currentPage() === "report" && R.to >= todayIso()) loadReport({ quiet: true });
+    if (!document.hidden && currentPage() === "report" && R.to >= todayIso()) loadReport({ quiet: true });
   }, wait);
+}
+let wsBackoffMs = 2000, wsTimer = null, wsReconnect = false;
+function scheduleReconnect() {
+  if (wsTimer) return;
+  wsReconnect = true;
+  const delay = wsBackoffMs + Math.random() * 3000;
+  wsBackoffMs = Math.min(60000, wsBackoffMs * 2);
+  wsTimer = setTimeout(() => { wsTimer = null; connectLive(); }, delay);
 }
 function connectLive() {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   try {
     const socket = new WebSocket(`${scheme}://${location.host}/ws`);
-    socket.onmessage = (event) => { try { if (JSON.parse(event.data).type === "customer_telemetry_update") onTelemetryUpdate(); } catch { /* ignore */ } };
-    socket.onclose = () => setTimeout(connectLive, 5000);
+    socket.onopen = () => {
+      wsBackoffMs = 2000;
+      if (wsReconnect) { wsReconnect = false; refreshOverviewOnce(); }
+    };
+    socket.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === "customer_telemetry_update") {
+          applyLiveStatus(msg.status, msg.loaded_file, msg.last_seen);
+          onTelemetryUpdate();
+        }
+      } catch { /* ignore */ }
+    };
+    socket.onclose = () => scheduleReconnect();
     socket.onerror = () => socket.close();
   } catch {
-    setTimeout(connectLive, 5000);
+    scheduleReconnect();
   }
 }
 
@@ -618,12 +747,14 @@ function guardDownload(event) {
 $("downloadPdf").addEventListener("click", guardDownload);
 $("downloadCsv").addEventListener("click", guardDownload);
 $("printReport").addEventListener("click", printReport);
-$("moreJobs").addEventListener("click", () => { R.allJobs = !R.allJobs; if (R.data) renderJobs(R.data); });
+$("moreJobs").addEventListener("click", () => { R.allRuns = !R.allRuns; if (R.data) renderJobs(R.data); });
+if ($("mobileJobsToggle")) $("mobileJobsToggle").addEventListener("click", () => $("moreJobs").click());
 
 document.querySelectorAll("[data-log-range]").forEach((button) => button.addEventListener("click", () => {
   L.range = button.dataset.logRange;
   setPressed("rangeButtons", "logRange", L.range);
   const custom = L.range === "custom";
+  $("logsCustomDates").hidden = !custom;
   $("logsFrom").disabled = $("logsTo").disabled = $("applyLogs").disabled = !custom;
   if (custom) { $("logsFrom").focus(); updateLogsDownload(); } else { L.cursor = null; loadLogs(); }
 }));
@@ -648,9 +779,14 @@ $("downloadLogs").addEventListener("click", (event) => {
 [R.from, R.to] = presetRange(R.period);
 updateDownloadLinks();
 $("fromDate").max = $("toDate").max = todayIso();
+$("logsFrom").max = $("logsTo").max = todayIso();
 setPressed("periodButtons", "period", R.period);
 setPressed("rangeButtons", "logRange", L.range);
 setPressed("eventButtons", "severity", L.severity);
 addEventListener("hashchange", route);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { clearTimeout(R.timer); return; }
+  if (currentPage() === "report" && R.to >= todayIso()) loadReport({ quiet: true });
+});
 connectLive();
 route();

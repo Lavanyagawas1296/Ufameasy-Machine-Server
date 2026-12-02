@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -6,35 +6,37 @@
 <meta name="color-scheme" content="light">
 <title>Usage report</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="customer-assets/app.css?v=6">
-<script src="customer-assets/app.js?v=9" defer></script>
+<link rel="stylesheet" href="customer-assets/app.css?v=23">
+<script src="customer-assets/app.js?v=21" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main-content">Skip to content</a>
 <header class="topbar">
   <div class="topbar-inner">
+    <button class="mobile-menu-btn" type="button" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></button>
     <div class="brand"><img class="brand-logo" src="customer-assets/unnati.svg" alt="" width="29" height="32"><span class="product-name">UFAMeasy</span><span class="product-sub">Machine monitoring</span></div>
+    <div class="mobile-header-title"><span class="mobile-title-main">Usage report</span><span class="mobile-title-sub">Machine: <span id="mobileMachineName">Machine 01</span></span></div>
     <nav class="page-nav" aria-label="Primary">
       <a href="#report" data-route-link="report">Usage report</a>
       <a href="#logs" data-route-link="logs">Logs</a>
     </nav>
     <div class="header-meta">
-      <span>Machine: <strong id="machineName">—</strong></span>
-      <span class="subtle" id="freshness" aria-live="polite">· Updated —</span>
-      <form action="logout" method="post"><button class="link-button" type="submit">Log out</button></form>
+      <span>Machine: <strong id="machineName">Machine 01</strong></span>
+      <span class="subtle" id="freshness" aria-live="polite">Last updated —</span>
+      <form action="logout" method="post"><button class="link-button" type="submit" aria-label="Log out"><span class="logout-text">Log out</span><svg class="logout-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></button></form>
     </div>
   </div>
 </header>
 
 <main class="shell" id="main-content">
-  <p class="notice" id="offlineNotice" hidden aria-live="polite">Connection is delayed. Showing the last available data.</p>
+  <p class="notice" id="offlineNotice" hidden aria-live="polite"></p>
 
   <section class="page" id="page-report" data-page="report">
     <header class="print-header print-only">
       <img class="print-logo" src="customer-assets/unnati.svg" alt="Company logo">
       <div class="print-title">
         <p class="print-h1">Usage report</p>
-        <p class="print-sub">How the machine was used in the selected period.</p>
+        <p class="print-sub">Run time, jobs and faults for the selected period.</p>
       </div>
       
       <dl class="print-meta">
@@ -46,7 +48,7 @@
 
     <div class="report-title no-print">
       <h1>Usage report</h1>
-      <p class="subtle">How the machine was used in the selected period.</p>
+      <p class="subtle">Run time, jobs and faults for the selected period.</p>
     </div>
 
     <section class="card period-card no-print" aria-label="Report period">
@@ -66,8 +68,8 @@
       </div>
       <div class="period-actions">
         <a class="button primary" id="downloadPdf" href="api/customer/report/usage.pdf" download>Download PDF</a>
-        <button class="button" id="printReport" type="button">Print</button>
         <a class="button" id="downloadCsv" href="api/customer/report/jobs.csv" download>Download CSV</a>
+        <button class="button" id="printReport" type="button">Print</button>
       </div>
       <p class="inline-error date-error" id="dateError" role="alert" hidden></p>
     </section>
@@ -84,12 +86,30 @@
 
     <div class="report-body" id="reportBody">
       <section class="kpis" aria-label="Summary">
-        <article class="card kpi kpi-wide"><h2>Total run time</h2><p class="kpi-value" id="kpiRun">—</p><p class="kpi-sub" id="kpiRunSub"></p></article>
-        <article class="card kpi kpi-wide kpi-waiting"><h2>Parts completed</h2><p class="kpi-value muted">—</p><p class="kpi-sub">Not counted yet</p></article>
-        <article class="card kpi"><h2>Jobs run</h2><p class="kpi-value" id="kpiJobs">—</p><p class="kpi-sub">jobs started</p><p class="kpi-sub" id="kpiJobsSub"></p></article>
-        <article class="card kpi"><h2>Completed</h2><p class="kpi-value tone-good" id="kpiDone">—</p><p class="kpi-sub" id="kpiDoneSub"></p></article>
-        <article class="card kpi"><h2>Stopped early</h2><p class="kpi-value tone-warn" id="kpiStopped">—</p><p class="kpi-sub">stopped before the end</p></article>
-        <article class="card kpi"><h2>Machine faults</h2><p class="kpi-value tone-bad" id="kpiFaults">—</p><p class="kpi-sub">emergency stop or lost connection</p></article>
+        <article class="card kpi kpi-wide">
+          <div class="kpi-head"><span class="kpi-icon kpi-icon-navy" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span><h2>Total run time</h2></div>
+          <p class="kpi-value" id="kpiRun">—</p><p class="kpi-sub" id="kpiRunSub"></p>
+        </article>
+        <article class="card kpi kpi-wide kpi-waiting">
+          <div class="kpi-head"><span class="kpi-icon kpi-icon-muted" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg></span><h2>Parts completed</h2></div>
+          <p class="kpi-value muted">—</p><p class="kpi-sub" title="Parts tracking is not enabled">Tracking not enabled</p>
+        </article>
+        <article class="card kpi">
+          <div class="kpi-head"><span class="kpi-icon kpi-icon-navy" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg></span><h2>Jobs run</h2></div>
+          <p class="kpi-value" id="kpiJobs">—</p><p class="kpi-sub">Jobs started</p><p class="kpi-sub" id="kpiJobsSub"></p>
+        </article>
+        <article class="card kpi">
+          <div class="kpi-head"><span class="kpi-icon kpi-icon-good" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span><h2>Completed</h2></div>
+          <p class="kpi-value tone-good" id="kpiDone">—</p><p class="kpi-sub" id="kpiDoneSub"></p>
+        </article>
+        <article class="card kpi">
+          <div class="kpi-head"><span class="kpi-icon kpi-icon-warn" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></span><h2>Stopped early</h2></div>
+          <p class="kpi-value tone-warn" id="kpiStopped">—</p><p class="kpi-sub">Stopped before the end</p>
+        </article>
+        <article class="card kpi">
+          <div class="kpi-head"><span class="kpi-icon kpi-icon-bad" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span><h2>Machine faults</h2></div>
+          <p class="kpi-value tone-bad" id="kpiFaults">—</p><p class="kpi-sub">Emergency stop or lost connection</p>
+        </article>
       </section>
 
       <section class="card timeline-card" aria-labelledby="timelineTitle">
@@ -98,44 +118,57 @@
           <span class="subtle" id="timelineHint"></span>
         </div>
         <div class="timeline" id="timeline"></div>
-        <ul class="legend">
+        <ul class="legend" title="Off = machine powered off. Idle = powered on but not running. No activity = no data in shift hours.">
           <li><span class="swatch st-running"></span>Running</li>
           <li><span class="swatch st-paused"></span>Paused</li>
-          <li><span class="swatch st-idle"></span>Idle</li>
-          <li><span class="swatch st-off"></span>Off</li>
-          <li><span class="swatch swatch-fault"></span>Machine fault</li>
+          <li title="Idle = powered on but not running"><span class="swatch st-idle"></span>Idle</li>
+          <li title="Off = machine powered off"><span class="swatch st-off"></span>Off</li>
+          <li><span class="swatch swatch-fault"></span>Machine faults</li>
         </ul>
       </section>
 
       <section class="card jobs-card" aria-labelledby="jobsTitle">
         <div class="card-head">
-          <h2 id="jobsTitle">Job Execution History</h2>
+          <h2 id="jobsTitle">Job history</h2>
           <span class="subtle" id="jobsHint"></span>
+          <button class="mobile-jobs-toggle" id="mobileJobsToggle" type="button" hidden>All runs</button>
         </div>
         <div class="table-wrap">
-          <table class="data-table jobs-table">
-            <caption class="visually-hidden">Jobs started in the period</caption>
-            <colgroup><col class="c-date"><col class="c-operator"><col class="c-file"><col class="c-time"><col class="c-time"><col class="c-run"><col class="c-result"><col class="c-reason"></colgroup>
-            <thead><tr><th scope="col">Date</th><th scope="col">Operator</th><th scope="col">File</th><th scope="col">Start</th><th scope="col">End</th><th scope="col">Run time</th><th scope="col">Result</th><th scope="col">Reason</th></tr></thead>
+          <table class="data-table report-table jobs-table" id="jobsTable">
+            <caption class="visually-hidden">All job runs in the selected period, newest first.</caption>
+            <colgroup><col class="c-rdate"><col class="c-rtime"><col class="c-rtime"><col class="c-rfile"><col class="c-roperator"><col class="c-rrun"><col class="c-rresult"><col class="c-rreason"></colgroup>
+            <thead><tr><th scope="col">Date</th><th scope="col">Start</th><th scope="col">End</th><th scope="col">File</th><th scope="col">Operator</th><th scope="col">Run time</th><th scope="col">Result</th><th scope="col">Reason</th></tr></thead>
             <tbody id="jobsBody"></tbody>
             <tfoot id="jobsFoot"></tfoot>
           </table>
         </div>
-        <p class="empty-state" id="jobsEmpty" hidden>No jobs in this period.</p>
+        <p class="empty-state" id="jobsEmpty" hidden>No runs found. Try a different period.</p>
         <button class="link-button more-button no-print" id="moreJobs" type="button" hidden></button>
+      </section>
+
+      <section class="card freq-card" aria-labelledby="freqTitle">
+        <div class="card-head">
+          <h2 id="freqTitle">File frequency</h2>
+          <span class="subtle" id="freqHint"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table report-table freq-table" id="freqTable">
+            <caption class="visually-hidden">Files run in the selected period, sorted by number of runs.</caption>
+            <colgroup><col class="c-freq-file"><col class="c-freq-runs"><col class="c-freq-done"><col class="c-freq-stopped"><col class="c-freq-run"></colgroup>
+            <thead><tr><th scope="col">File</th><th scope="col">Runs</th><th scope="col">Completed</th><th scope="col">Stopped</th><th scope="col">Total run time</th></tr></thead>
+            <tbody id="freqBody"></tbody>
+            <tfoot id="freqFoot"></tfoot>
+          </table>
+        </div>
+        <p class="empty-state" id="freqEmpty" hidden>No files found. Try a different period.</p>
       </section>
 
       <section class="about" aria-labelledby="aboutTitle">
         <h2 id="aboutTitle">About this report</h2>
-        <p>Times are in IST. Run time excludes paused time.</p>
-        <p id="aboutTimeline"></p>
+        <ul><li>Excludes paused time.</li><li>Timeline shows 09:00-18:00 shift. Notes cover full day.</li></ul>
       </section>
     </div>
 
-    <footer class="print-footer print-only">
-      <span>Reviewed by:</span><span class="sign-line"></span>
-      <span>Date:</span><span class="sign-line sign-line-short"></span>
-    </footer>
   </section>
 
   <section class="page" id="page-logs" data-page="logs" hidden>
@@ -143,21 +176,31 @@
     <section class="card">
       <div class="filters-row">
         <div class="filters">
-          <fieldset><legend>Time range</legend><div class="segmented" id="rangeButtons"><button type="button" data-log-range="24h" aria-pressed="false">24h</button><button type="button" data-log-range="7d" aria-pressed="true">7d</button><button type="button" data-log-range="30d" aria-pressed="false">30d</button><button type="button" data-log-range="custom" aria-pressed="false">Custom</button></div></fieldset>
-          <fieldset><legend>Events</legend><div class="segmented" id="eventButtons"><button type="button" data-severity="WARNINGS_ERRORS" aria-pressed="false">Warnings and errors</button><button type="button" data-severity="" aria-pressed="true">All events</button></div></fieldset>
-          <div class="date-fields"><label for="logsFrom">From</label><input id="logsFrom" type="datetime-local" disabled><label for="logsTo">To</label><input id="logsTo" type="datetime-local" disabled><button class="button" id="applyLogs" type="button" disabled>Apply</button></div>
+          <fieldset><legend>Period</legend><div class="segmented" id="rangeButtons"><button type="button" data-log-range="today" aria-pressed="false">Today</button><button type="button" data-log-range="week" aria-pressed="true">This week</button><button type="button" data-log-range="month" aria-pressed="false">This month</button><button type="button" data-log-range="custom" aria-pressed="false">Custom</button></div></fieldset>
+          <fieldset><legend>Events</legend><div class="segmented" id="eventButtons"><button type="button" data-severity="" aria-pressed="true">All</button><button type="button" data-severity="WARNING" aria-pressed="false">Warnings</button><button type="button" data-severity="ERROR" aria-pressed="false">Errors</button></div></fieldset>
+          <div class="date-fields" id="logsCustomDates" hidden><label for="logsFrom">From</label><input id="logsFrom" type="date" disabled><label for="logsTo">To</label><input id="logsTo" type="date" disabled><button class="button" id="applyLogs" type="button" disabled>Apply</button></div>
         </div>
         <div class="table-actions"><button class="button" id="refreshLogs" type="button">Refresh</button><a class="button primary" id="downloadLogs" href="api/customer/logs/download" download="logs.csv">Download logs</a></div>
       </div>
       <p class="inline-error" id="logsError" role="alert" hidden></p>
       <div class="table-wrap"><table class="data-table"><caption class="visually-hidden">Machine log events</caption><thead><tr><th>Time</th><th>Severity</th><th>Message</th></tr></thead><tbody id="logsBody"></tbody></table></div>
-      <p class="empty-state" id="logsEmpty" hidden>No log events</p>
+      <p class="empty-state" id="logsEmpty" hidden>No events found.</p>
       <div class="table-footer"><p class="subtle" id="logsState" aria-live="polite"></p><button class="button" id="loadMore" type="button" hidden>Load more</button></div>
     </section>
   </section>
 </main>
 
-<footer>Times shown in Asia/Kolkata (IST, UTC+5:30)</footer>
+<footer>Times shown in IST (UTC+5:30)</footer>
+<nav class="mobile-bottom-nav" aria-label="Mobile navigation">
+  <a href="#report" data-route-link="report">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+    <span>Usage report</span>
+  </a>
+  <a href="#logs" data-route-link="logs">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
+    <span>Logs</span>
+  </a>
+</nav>
 <div class="toast" id="toast" role="status" hidden></div>
 <dialog id="fileModal" aria-labelledby="fileModalTitle">
   <button class="modal-close" id="closeFileModal" aria-label="Close file preview" type="button">×</button>

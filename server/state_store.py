@@ -29,12 +29,48 @@ class StateStore:
         self.slice_snapshots = {}
         self.rmc_states = {}
         self.rmc_files = {}
+        self.machine_statuses = {}
         self.events = []
         self.lock = Lock()
 
     def get_rmc_state(self, device_id):
         with self.lock:
             return dict(self.rmc_states.get(device_id, default_state(device_id)))
+
+    def update_machine_status(
+        self, device_id, *, status=None, progress=None, source="mqtt", observed_at=None,
+        preserve_fresh_source_for_s=0,
+    ):
+        """Atomically store the latest MQTT-derived customer-facing state."""
+        timestamp = observed_at or datetime.now(timezone.utc)
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        with self.lock:
+            current = self.machine_statuses.setdefault(device_id, {})
+            if preserve_fresh_source_for_s and current.get("source") == "rmc":
+                current_at = self._parse_status_timestamp(current.get("ts"))
+                if current_at and (timestamp - current_at).total_seconds() <= preserve_fresh_source_for_s:
+                    return dict(current)
+            if status is not None:
+                current["status"] = str(status).strip().lower() or "unknown"
+            if progress is not None:
+                current["progress"] = progress
+            current["ts"] = timestamp.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            current["source"] = source
+            return dict(current)
+
+    @staticmethod
+    def _parse_status_timestamp(value):
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            return None
+
+    def get_machine_status(self, device_id):
+        """Return a copy so API readers never observe a partial MQTT update."""
+        with self.lock:
+            return dict(self.machine_statuses.get(device_id, {}))
 
     def update_rmc_state(self, device_id, update_dict):
         """Merge a schema-complete, machine-authoritative RMC state."""

@@ -2,8 +2,8 @@
 
 The layout mirrors the print stylesheet in customer_ui/app.css (same sections,
 sizes in millimetres and wording), so "Download PDF" and "Print" give the same
-page: header, summary cards, timeline, the 15 newest jobs with a totals row,
-two notes and a sign-off line. Text uses the PDF core fonts (Helvetica).
+page: header, summary cards, timeline, job history, file frequency,
+notes and a sign-off line. Text uses the PDF core fonts (Helvetica).
 """
 
 from __future__ import annotations
@@ -21,7 +21,10 @@ PAGE_W, PAGE_H = 210.0, 297.0
 MARGIN = 12.0
 LEFT, RIGHT = MARGIN, PAGE_W - MARGIN
 CONTENT_W = RIGHT - LEFT
-MAX_JOB_ROWS = 15
+FREQ_ROW_HEIGHT = 5.5
+MIN_FREQ_ROW_HEIGHT = 3.8
+RUN_ROW_HEIGHT = 5.5
+MIN_RUN_ROW_HEIGHT = 4.5
 TIMELINE_ROW_DAYS = 7          # longer periods are drawn as one bar per day
 
 _PT = 72 / 25.4                # points per millimetre
@@ -31,15 +34,16 @@ MUTED = "#5F6B7C"
 BORDER = "#CDD5E0"
 RULE = "#E2E7EE"
 NAVY = "#17388A"
-TRACK_EDGE = "#9AA6B5"
-STATE_FILL = {"running": "#1E8E45", "paused": "#E08A1E", "idle": "#BAC4D1"}
-FAULT = "#C62828"
+TRACK_EDGE = "#CBD5E1"
+STATE_FILL = {"running": "#16A34A", "paused": "#F59E0B", "idle": "#E2E8F0"}
+FAULT = "#DC2626"
 TONE = {"good": "#1E7F3E", "warn": "#B35F06", "bad": "#C62828"}
 PILL = {
     "completed": ("#E8F6EC", "#1E7F3E"),
     "stopped": ("#FDF1E3", "#A55606"),
     "failed": ("#FCE9E9", "#C62828"),
     "running": ("#E8EEFB", NAVY),
+    "paused": ("#FDF1E3", "#A55606"),
     "unrecorded": ("#EEF1F5", MUTED),
 }
 
@@ -69,6 +73,7 @@ RESULT_VIEW = {
     "aborted": ("Stopped early", "stopped"),
     "failed": ("Machine fault", "failed"),
     "running": ("Running", "running"),
+    "paused": ("Paused", "paused"),
     "unrecorded": ("No end recorded", "unrecorded"),
     "open": ("No end recorded", "unrecorded"),
 }
@@ -115,7 +120,7 @@ def operator_name(job: dict[str, Any]) -> str | None:
 
 
 def reason_text(job: dict[str, Any]) -> str | None:
-    """Why a job ended; "" when nothing applies (completed or running), None when not recorded."""
+    """Why a job ended; "" when nothing applies, None when not recorded."""
     result = job.get("result")
     if result in {"stopped", "aborted"}:
         return "Stopped by operator"
@@ -149,14 +154,17 @@ def job_counts(report: dict[str, Any]) -> dict[str, int]:
     faults are taken out here to keep the four numbers adding up.
     """
     summary = report["jobs_summary"]
-    running = sum(job["result"] == "running" for job in report["jobs"])
+    source = report.get("runs") or report["jobs"]
+    running = sum(job["result"] == "running" for job in source)
+    paused = sum(job["result"] == "paused" for job in source)
     return {
         "started": summary["count"] + summary["not_closed"],
         "completed": summary["completed"],
         "stopped": max(0, summary["stopped_early"] - summary["faults"]),
         "faults": summary["faults"],
         "running": running,
-        "no_end": max(0, summary["not_closed"] - running),
+        "paused": paused,
+        "no_end": max(0, summary["not_closed"] - running - paused),
     }
 
 
@@ -164,19 +172,15 @@ def jobs_note(counts: dict[str, int]) -> str:
     parts = []
     if counts["running"]:
         parts.append(f"{counts['running']} still running")
+    if counts["paused"]:
+        parts.append(f"{counts['paused']} still paused")
     if counts["no_end"]:
         parts.append(f"{counts['no_end']} with no end recorded")
     return f"incl. {' and '.join(parts)}" if parts else ""
 
 
 def about_lines(report: dict[str, Any], tz_name: str) -> tuple[str, str]:
-    shift = f"{report['shift']['start']}–{report['shift']['end']}"
-    second = (
-        f"The timeline shows shift hours ({shift}); the notes on the right cover the whole day."
-        if len(report["days"]) <= TIMELINE_ROW_DAYS
-        else f"Each bar shows one day's shift hours ({shift})."
-    )
-    return f"Times are in {tz_name}. Run time excludes paused time.", second
+    return "• Excludes paused time.", "• Timeline shows 09:00-18:00 shift. Notes cover full day."
 
 
 def day_fractions(day: dict[str, Any]) -> dict[str, float]:
@@ -434,54 +438,54 @@ def _draw_logo(c: _Canvas, x: float, top: float) -> float:
 
 def _header(c: _Canvas, report: dict[str, Any], generated: datetime) -> None:
     _draw_logo(c, LEFT, 12)
-    c.text(LEFT + 20, 19.5, "Usage report", 16, bold=True)
-    c.text(LEFT + 20, 25.2, "How the machine was used in the selected period.", 8, color=MUTED)
+    c.text(LEFT + 20, 20.5, "Usage report", 20, bold=True)
+    c.text(LEFT + 20, 27.0, "Run time, jobs and faults for the selected period.", 10, color=MUTED)
     rows = (
-        ("Machine: ", fit(str(report.get("machine_label") or "—"), 8, 62, bold=True)),
+        ("Machine: ", fit(str(report.get("machine_label") or "Machine 01"), 10, 60, bold=True)),
         ("Period: ", fmt_period(report["period"])),
         ("Generated: ", f"{fmt_date(generated.date())}, {generated:%H:%M} {tz_label(generated)}"),
     )
     for index, (label, value) in enumerate(rows):
-        baseline = 16.6 + index * 4.4
-        value_w = text_width(value, 8, bold=True)
-        c.text(RIGHT - value_w, baseline, value, 8, bold=True)
-        c.text(RIGHT - value_w, baseline, label, 8, color=MUTED, align="right")
-    c.line(LEFT, 30.5, RIGHT, 30.5, NAVY, 0.9)
+        baseline = 17.0 + index * 5.2
+        value_w = text_width(value, 10, bold=True)
+        c.text(RIGHT - value_w, baseline, value, 10, bold=True)
+        c.text(RIGHT - value_w, baseline, label, 10, color=MUTED, align="right")
+    c.line(LEFT, 31.5, RIGHT, 31.5, NAVY, 0.9)
 
 
 def _card(c: _Canvas, x, y, w, h, label, value, subs, tone=None, waiting=False) -> None:
     c.round_rect(x, y, w, h, 1.8, fill="#FAFBFC" if waiting else "#FFFFFF", stroke=BORDER, width=0.6,
                  dash=(1.4, 1.0) if waiting else None)
-    c.text(x + 3, y + 4.9, label, 7.5, color=MUTED)
-    c.text(x + 3, y + 11.4, value, 14, bold=True, color=TONE.get(tone, MUTED if waiting else TEXT))
+    c.text(x + 3, y + 6.0, label, 9.0, color=MUTED)
+    c.text(x + 3, y + 14.5, value, 17, bold=True, color=TONE.get(tone, MUTED if waiting else TEXT))
     lines: list[str] = []
     for sub in subs:
         if sub:
-            lines.extend(wrap(sub, 6.6, w - 6, 2 - len(lines)))
+            lines.extend(wrap(sub, 8.0, w - 6, 2 - len(lines)))
     for index, line in enumerate(lines[:2]):
-        c.text(x + 3, y + 15.0 + index * 2.9, line, 6.6, color=MUTED)
+        c.text(x + 3, y + 19.0 + index * 3.5, line, 8.0, color=MUTED)
 
 
 def _kpis(c: _Canvas, report: dict[str, Any], top: float) -> float:
     totals = report["totals"]
     counts = job_counts(report)
-    gap, h = 3.0, 19.0
+    gap, h = 4.0, 24.0
     w2 = (CONTENT_W - gap) / 2
     first_row = (
         ("Total run time", fmt_duration(totals["running_seconds"]),
-         [f"Paused {fmt_duration(totals['paused_seconds'])} · idle {fmt_duration(totals['idle_seconds'])}"], None, False),
-        ("Parts completed", "—", ["Not counted yet"], None, True),
+         [f"Paused {fmt_duration(totals['paused_seconds'])} · Idle {fmt_duration(totals['idle_seconds'])}"], None, False),
+        ("Parts completed", "—", ["Tracking not enabled"], None, True),
     )
     for index, (label, value, subs, tone, waiting) in enumerate(first_row):
         _card(c, LEFT + index * (w2 + gap), top, w2, h, label, value, subs, tone, waiting)
     started = counts["started"]
     w4 = (CONTENT_W - 3 * gap) / 4
     second_row = (
-        ("Jobs run", str(started), ["jobs started", jobs_note(counts)], None),
+        ("Jobs run", str(started), ["Jobs started", jobs_note(counts)], None),
         ("Completed", str(counts["completed"]),
          [f"{round(100 * counts['completed'] / started)}% of jobs started" if started else ""], "good"),
-        ("Stopped early", str(counts["stopped"]), ["stopped before the end"], "warn"),
-        ("Machine faults", str(counts["faults"]), ["emergency stop or lost connection"], "bad"),
+        ("Stopped early", str(counts["stopped"]), ["Stopped before the end"], "warn"),
+        ("Machine faults", str(counts["faults"]), ["Emergency stop or lost connection"], "bad"),
     )
     row2 = top + h + gap
     for index, (label, value, subs, tone) in enumerate(second_row):
@@ -490,19 +494,18 @@ def _kpis(c: _Canvas, report: dict[str, Any], top: float) -> float:
 
 
 def _legend(c: _Canvas, top: float) -> float:
-    x, baseline = LEFT, top + 2.6
-    items = (("running", "Running"), ("paused", "Paused"), ("idle", "Idle"), ("off", "Off"), ("fault", "Machine fault"))
+    x, baseline = LEFT, top + 3.0
+    items = (("running", "Running"), ("paused", "Paused"), ("idle", "Idle"), ("off", "Off"), ("fault", "Machine faults"))
     for state, label in items:
         if state == "fault":
-            c.rect(x + 1.1, top, 0.9, 3.2, fill=FAULT)
+            c.rect(x + 1.1, top + 0.3, 0.9, 3.5, fill=FAULT)
         else:
-            c.rect(x, top + 0.3, 3.4, 2.6, fill=STATE_FILL.get(state, "#FFFFFF"), stroke=TRACK_EDGE, width=0.4)
+            c.rect(x, top + 0.3, 3.8, 3.0, fill=STATE_FILL.get(state, "#FFFFFF"), stroke=TRACK_EDGE, width=0.4)
             if state == "paused":
-                c.hatch(x, top + 0.3, 3.4, 2.6, "#FFFFFF")
-                c.rect(x, top + 0.3, 3.4, 2.6, stroke=TRACK_EDGE, width=0.4)
-        c.text(x + 4.6, baseline, label, 6.8, color=MUTED)
-        x += 4.6 + text_width(label, 6.8) + 5
-    return top + 3.4
+                c.rect(x, top + 0.3, 3.8, 3.0, stroke=TRACK_EDGE, width=0.4)
+        c.text(x + 5.0, baseline, label, 8.0, color=MUTED)
+        x += 5.0 + text_width(label, 8.0) + 5
+    return top + 4.0
 
 
 def _timeline_rows(c: _Canvas, report: dict[str, Any], top: float) -> float:
@@ -510,12 +513,12 @@ def _timeline_rows(c: _Canvas, report: dict[str, Any], top: float) -> float:
     track_x = LEFT + label_w + 1
     track_w = CONTENT_W - label_w - 1 - note_w - gap
     note_x = RIGHT - note_w
-    pitch, track_h = 7.0, 4.5
+    pitch, track_h = 9.0, 5.5
     for index, day in enumerate(report["days"]):
         row = top + index * pitch
-        ty = row + 1.0
-        c.text(LEFT, row + 4.3, fmt_weekday_date(date.fromisoformat(day["date"])), 7.3)
-        c.rect(track_x, ty, track_w, track_h, fill="#FFFFFF")
+        ty = row + 1.5
+        c.text(LEFT, row + 5.5, fmt_weekday_date(date.fromisoformat(day["date"])), 9.0)
+        c.rect(track_x, ty, track_w, track_h, fill="#F8FAFC")
         if day["is_future"]:
             c.hatch(track_x, ty, track_w, track_h, "#DCE1E8", step=1.4, width=0.35)
         for segment in day["segments"]:
@@ -525,19 +528,18 @@ def _timeline_rows(c: _Canvas, report: dict[str, Any], top: float) -> float:
             sx, sw = track_x + segment["left"] * track_w, max(0.15, segment["width"] * track_w)
             c.rect(sx, ty, sw, track_h, fill=fill)
             if segment["state"] == "paused":
-                c.hatch(sx, ty, sw, track_h, "#FFFFFF")
-        c.rect(track_x, ty, track_w, track_h, stroke=TRACK_EDGE, width=0.45)
+                        c.rect(track_x, ty, track_w, track_h, stroke=TRACK_EDGE, width=0.45)
         for at in day["faults"]:
             c.rect(track_x + at * track_w - 0.45, ty - 1.0, 0.9, track_h + 2.0, fill=FAULT)
-        lines = wrap(day_note(day), 6.6, note_w, 2)
-        first = row + 4.3 if len(lines) < 2 else row + 2.9
+        lines = wrap(day_note(day), 8.0, note_w, 2)
+        first = row + 5.5 if len(lines) < 2 else row + 3.5
         for line_index, line in enumerate(lines):
-            c.text(note_x, first + line_index * 2.7, line, 6.6, color=MUTED)
+            c.text(note_x, first + line_index * 3.3, line, 8.0, color=MUTED)
     axis_y = top + len(report["days"]) * pitch + 2.4
     ticks = axis_ticks(report["shift"])
     for index, (pos, label) in enumerate(ticks):
         align = "left" if pos <= 0.001 else "right" if pos >= 0.999 else "center"
-        c.text(track_x + pos * track_w, axis_y, label, 6.3, color=MUTED, align=align)
+        c.text(track_x + pos * track_w, axis_y, label, 8.0, color=MUTED, align=align)
     return _legend(c, axis_y + 2.6)
 
 
@@ -546,10 +548,10 @@ def _timeline_bars(c: _Canvas, report: dict[str, Any], top: float) -> float:
     shift_seconds = (_minutes(report["shift"]["end"]) - _minutes(report["shift"]["start"])) * 60
     axis_w = 11.0
     plot_x, plot_w = LEFT + axis_w, CONTENT_W - axis_w
-    chart_top, chart_h = top + 3.0, 24.0
+    chart_top, chart_h = top + 3.0, 30.0
     bottom = chart_top + chart_h
-    c.text(plot_x - 1.5, chart_top + 2.2, fmt_duration(shift_seconds), 6.3, color=MUTED, align="right")
-    c.text(plot_x - 1.5, bottom, "0 h", 6.3, color=MUTED, align="right")
+    c.text(plot_x - 1.5, chart_top + 2.2, fmt_duration(shift_seconds), 8.0, color=MUTED, align="right")
+    c.text(plot_x - 1.5, bottom, "0 h", 8.0, color=MUTED, align="right")
     c.line(plot_x, bottom, RIGHT, bottom, TRACK_EDGE, 0.5)
     slot = plot_w / len(days)
     bar_w = max(0.8, slot * 0.7)
@@ -574,100 +576,241 @@ def _timeline_bars(c: _Canvas, report: dict[str, Any], top: float) -> float:
             c.rect(x, chart_top, bar_w, chart_h, stroke=TRACK_EDGE, width=0.4)
         if day["faults"]:
             c.triangle_down(cx, chart_top - 2.6, min(2.2, max(1.2, bar_w)), FAULT)
-        c.text(cx, bottom + 3.0, labels[index], 6.0, color=MUTED, align="center")
+        c.text(cx, bottom + 3.5, labels[index], 7.5, color=MUTED, align="center")
         if months[index]:
-            c.text(x, bottom + 5.8, months[index], 6.0, color=MUTED)
-    end = bottom + (6.6 if any(months) else 3.8)
-    return _legend(c, end + 1.2)
+            c.text(x, bottom + 6.5, months[index], 7.5, color=MUTED)
+    end = bottom + (8.0 if any(months) else 4.5)
+    return _legend(c, end + 1.5)
 
 
 def _timeline(c: _Canvas, report: dict[str, Any], top: float) -> float:
     shift = f"{report['shift']['start']}–{report['shift']['end']}"
-    c.text(LEFT, top + 3.6, "Timeline", 10, bold=True)
-    c.text(LEFT + text_width("Timeline", 10, True) + 3, top + 3.6, f"Shift hours {shift}", 7.5, color=MUTED)
-    body = top + 6.5
+    c.text(LEFT, top + 4.5, "Timeline", 13, bold=True)
+    c.text(LEFT + text_width("Timeline", 13, True) + 3, top + 4.5, f"Shift hours {shift}", 9.0, color=MUTED)
+    body = top + 8.0
+    if not any(day["running_seconds"] or day["paused_seconds"] or day["idle_seconds"] or day["faults"] for day in report["days"]):
+        c.text(LEFT, body + 4.5, "No activity in this period.", 9.0, color=MUTED)
+        return _legend(c, body + 8.5)
     if len(report["days"]) <= TIMELINE_ROW_DAYS:
         return _timeline_rows(c, report, body)
     return _timeline_bars(c, report, body)
 
 
-# Job Execution History: column widths in millimetres (sum = CONTENT_W)
-_COLUMNS = (("Date", 19), ("Operator", 25), ("File", 44), ("Start", 11), ("End", 11),
-            ("Run time", 17), ("Result", 24), ("Reason", 35))
+# File frequency: one row per file; widths in millimetres (sum = CONTENT_W).
+_FREQ_COLUMNS = (("File", 94), ("Runs", 20), ("Completed", 24), ("Stopped", 20), ("Total run time", 28))
+
+# Job history: one row per run; widths in millimetres (sum = CONTENT_W).
+_HISTORY_COLUMNS = (("Date", 18), ("Start", 14), ("End", 14), ("File", 34),
+                    ("Operator", 22), ("Run time", 18), ("Result", 26), ("Reason", 40))
 
 
-def _jobs(c: _Canvas, report: dict[str, Any], top: float, tz) -> float:
-    jobs = report["jobs"]
-    c.text(LEFT, top + 3.6, "Job Execution History", 10, bold=True)
-    hint = f"Latest {len(jobs)} jobs, newest first" if report.get("jobs_truncated") else "Newest first"
-    c.text(LEFT + text_width("Job Execution History", 10, True) + 3, top + 3.6, hint, 7.5, color=MUTED)
-    y = top + 6.0
+def _col_xs(columns: tuple[tuple[str, float], ...]) -> list[float]:
     xs = [LEFT]
-    for _name, width in _COLUMNS:
+    for _name, width in columns:
         xs.append(xs[-1] + width)
-    c.rect(LEFT, y, CONTENT_W, 5.5, fill="#F1F4F8")
-    for index, (name, width) in enumerate(_COLUMNS):
-        c.text(xs[index] + 1.5, y + 3.7, name, 7.0, color=MUTED)
-    y += 5.5
-    if not jobs:
-        c.text(LEFT + 1.5, y + 4.2, "No jobs in this period.", 7.3, color=MUTED)
-        return y + 6.0
-    row_h, size = 5.2, 7.3
-    for job in jobs[:MAX_JOB_ROWS]:
+    return xs
+
+
+def _draw_table_header(c: _Canvas, y: float, columns: tuple[tuple[str, float], ...]) -> tuple[list[float], float]:
+    xs = _col_xs(columns)
+    c.rect(LEFT, y, CONTENT_W, 6.0, fill="#F1F4F8")
+    for index, (name, width) in enumerate(columns):
+        c.text(xs[index] + 1.5, y + 4.2, fit(name, 8.5, width - 3), 8.5, color=MUTED)
+    return xs, y + 6.0
+
+
+def _frequency_section(
+    c: _Canvas,
+    files: list[dict[str, Any]],
+    shown_files: list[dict[str, Any]],
+    row_h: float,
+    top: float,
+) -> float:
+    c.text(LEFT, top + 4.5, "File frequency", 13, bold=True)
+    if files:
+        c.text(LEFT + text_width("File frequency", 13, True) + 3, top + 4.5, "Sorted by runs", 9.0, color=MUTED)
+    y = top + 7.5
+    xs, y = _draw_table_header(c, y, _FREQ_COLUMNS)
+    if not files:
+        c.text(LEFT + 1.5, y + 4.6, "No files found. Try a different period.", 9.0, color=MUTED)
+        return y + 7.0
+
+    size = max(7.0, 8.5 * (row_h / FREQ_ROW_HEIGHT))
+    for item in shown_files:
         c.line(LEFT, y, RIGHT, y, RULE, 0.5)
-        started = stats.parse_server_timestamp(job["started_at"]).astimezone(tz)
-        ended = stats.parse_server_timestamp(job["ended_at"]) if job.get("ended_at") else None
-        label, key = RESULT_VIEW.get(job["result"], (str(job["result"]), "unrecorded"))
-        operator = operator_name(job)
-        reason = reason_text(job)
-        file_name = job["display_name"] if job.get("file_name") else None
+        file_name = item.get("display_name") if item.get("file_name") else None
         cells = (
-            (fmt_date(started.date()), False),
-            (operator or "Not recorded", operator is None),
             (file_name or "Not recorded", file_name is None),
+            (str(item.get("runs", 0)), False),
+            (str(item.get("done", 0)), False),
+            (str(item.get("stopped", 0)), False),
+            (fmt_duration(item.get("total_seconds")), False),
+        )
+        baseline = y + row_h * 0.72
+        for index, (value, muted) in enumerate(cells):
+            c.text(xs[index] + 1.5, baseline, fit(value, size, _FREQ_COLUMNS[index][1] - 3), size,
+                   color=MUTED if muted else TEXT)
+        y += row_h
+
+    rem = len(files) - len(shown_files)
+    if rem > 0:
+        c.line(LEFT, y, RIGHT, y, RULE, 0.5)
+        c.text(LEFT + 1.5, y + row_h * 0.72, f"+{rem} more {'file' if rem == 1 else 'files'}", size, color=MUTED)
+        y += row_h
+
+    total_runs = sum(item.get("runs") or 0 for item in files)
+    total_done = sum(item.get("done") or 0 for item in files)
+    total_stopped = sum(item.get("stopped") or 0 for item in files)
+    total_seconds = sum(item.get("total_seconds") or 0 for item in files)
+    c.line(LEFT, y, RIGHT, y, TEXT, 0.8)
+    c.text(LEFT + 1.5, y + 4.5, f"Total: {len(files)} {'file' if len(files) == 1 else 'files'}", 8.5, bold=True)
+    c.text(xs[1] + 1.5, y + 4.5, str(total_runs), 8.5, bold=True)
+    c.text(xs[2] + 1.5, y + 4.5, str(total_done), 8.5, bold=True)
+    c.text(xs[3] + 1.5, y + 4.5, str(total_stopped), 8.5, bold=True)
+    c.text(xs[4] + 1.5, y + 4.5, fmt_duration(total_seconds), 8.5, bold=True)
+    return y + 6.5
+
+
+def _history_section(
+    c: _Canvas,
+    report: dict[str, Any],
+    runs: list[dict[str, Any]],
+    shown_runs: list[dict[str, Any]],
+    row_h: float,
+    top: float,
+    tz,
+) -> float:
+    total_runs = len(runs)
+    total_seconds = report.get("job_total_run_seconds")
+    if not isinstance(total_seconds, (int, float)):
+        total_seconds = sum((run.get("run_seconds") if run.get("run_seconds") is not None else run.get("total_run_seconds")) or 0 for run in runs)
+
+    c.text(LEFT, top + 4.5, "Job history", 13, bold=True)
+    if runs:
+        hint = f"Newest {len(shown_runs)} of {total_runs} runs" if len(shown_runs) < total_runs else "Each run shown, newest first"
+        c.text(LEFT + text_width("Job history", 13, True) + 3, top + 4.5, hint, 9.0, color=MUTED)
+    y = top + 7.5
+    xs, y = _draw_table_header(c, y, _HISTORY_COLUMNS)
+    if not runs:
+        c.text(LEFT + 1.5, y + 4.6, "No runs found. Try a different period.", 9.0, color=MUTED)
+        return y + 7.0
+
+    scale = row_h / RUN_ROW_HEIGHT
+    size = max(7.4, 8.5 * scale)
+    pill_size = max(6.8, 7.6 * scale)
+    pill_h = max(3.0, 3.6 * scale)
+    pill_y_off = (row_h - pill_h) / 2
+    for run in shown_runs:
+        c.line(LEFT, y, RIGHT, y, RULE, 0.5)
+        started = stats.parse_server_timestamp(run["started_at"]).astimezone(tz)
+        ended = stats.parse_server_timestamp(run["ended_at"]) if run.get("ended_at") else None
+        label, key = RESULT_VIEW.get(run["result"], (str(run["result"]), "unrecorded"))
+        operator = operator_name(run)
+        reason = reason_text(run)
+        file_name = run["display_name"] if run.get("file_name") else None
+        run_secs = run.get("run_seconds")
+        if run_secs is None:
+            run_secs = run.get("total_run_seconds")
+        cells = (
+            (f"{started:%d %b}", False),
             (f"{started:%H:%M}", False),
             (f"{ended.astimezone(tz):%H:%M}" if ended else "—", ended is None),
-            (fmt_duration(job["run_seconds"]) if job["result"] != "running" else "—", job["result"] == "running"),
+            (file_name or "Not recorded", file_name is None),
+            (operator or "—", operator is None),
+            (fmt_duration(run_secs), False),
         )
-        baseline = y + 3.5
+        baseline = y + row_h * 0.72
         for index, (value, muted) in enumerate(cells):
-            width = _COLUMNS[index][1] - 3
-            c.text(xs[index] + 1.5, baseline, fit(value, size, width), size, color=MUTED if muted else TEXT)
+            c.text(xs[index] + 1.5, baseline, fit(value, size, _HISTORY_COLUMNS[index][1] - 3), size,
+                   color=MUTED if muted else TEXT)
         bg, fg = PILL[key]
-        pill_w = text_width(label, 6.6, True) + 3.4
-        c.round_rect(xs[6] + 1.2, y + 1.0, pill_w, 3.3, 1.65, fill=bg)
-        c.text(xs[6] + 2.9, y + 3.35, label, 6.6, bold=True, color=fg)
+        pill_w = text_width(label, pill_size, True) + 3.6 * scale
+        pill_y = y + pill_y_off
+        c.round_rect(xs[6] + 1.5, pill_y, pill_w, pill_h, pill_h / 2, fill=bg)
+        c.text(xs[6] + 1.5 + 1.4 * scale, pill_y + pill_h * 0.72, label, pill_size, bold=True, color=fg)
         reason_value = "Not recorded" if reason is None else (reason or "—")
-        c.text(xs[7] + 1.5, baseline, fit(reason_value, size, _COLUMNS[7][1] - 3), size,
+        c.text(xs[7] + 1.5, baseline, fit(reason_value, size, _HISTORY_COLUMNS[7][1] - 3), size,
                color=TEXT if reason else MUTED)
         y += row_h
-    hidden = len(jobs) - MAX_JOB_ROWS
-    if hidden > 0:
+
+    rem_runs = total_runs - len(shown_runs)
+    if rem_runs > 0:
         c.line(LEFT, y, RIGHT, y, RULE, 0.5)
-        c.text(LEFT + 1.5, y + 3.5, f"+ {hidden} more {'job' if hidden == 1 else 'jobs'} in the CSV download", 7.0, color=MUTED)
+        c.text(LEFT + 1.5, y + row_h * 0.72,
+               f"+{rem_runs} more {'run' if rem_runs == 1 else 'runs'} (see CSV)", size, color=MUTED)
         y += row_h
+
     c.line(LEFT, y, RIGHT, y, TEXT, 0.8)
-    total = sum(job["run_seconds"] or 0 for job in jobs if job["result"] != "running")
-    c.text(LEFT + 1.5, y + 3.9, f"Total: {len(jobs)} {'job' if len(jobs) == 1 else 'jobs'}", size, bold=True)
-    c.text(xs[5] + 1.5, y + 3.9, fmt_duration(total), size, bold=True)
-    return y + 5.6
+    c.text(LEFT + 1.5, y + 4.5, f"Total: {total_runs} {'run' if total_runs == 1 else 'runs'}", 8.5, bold=True)
+    c.text(xs[5] + 1.5, y + 4.5, fmt_duration(total_seconds), 8.5, bold=True)
+    return y + 6.5
+
+
+def _tables(c: _Canvas, report: dict[str, Any], top: float, tz) -> float:
+    raw_files = report.get("files") or []
+    files = sorted(
+        raw_files,
+        key=lambda item: (-int(item.get("runs") or 0), -(item.get("total_seconds") or 0), str(item.get("display_name") or "").casefold()),
+    )
+    runs = report.get("runs")
+    if runs is None:
+        runs = report.get("jobs", [])
+
+    bottom_limit = PAGE_H - MARGIN - 14.5   # leave 2.5 mm gap + 12 mm about section
+    freq_chrome = 20.0 if files else 20.5
+    hist_chrome = 20.0 if runs else 20.5
+    gap_between = 4.0
+    rows_budget = max(0.0, bottom_limit - top - freq_chrome - gap_between - hist_chrome)
+
+    if not files:
+        freq_row_h = FREQ_ROW_HEIGHT
+        shown_files: list[dict[str, Any]] = []
+        freq_used_h = 0.0
+    else:
+        min_hist_h = min(len(runs), 2) * MIN_RUN_ROW_HEIGHT if runs else 0.0
+        max_freq_h = max(MIN_FREQ_ROW_HEIGHT, rows_budget - min_hist_h)
+        if len(files) * FREQ_ROW_HEIGHT <= max_freq_h and (
+            len(files) * FREQ_ROW_HEIGHT + len(runs) * MIN_RUN_ROW_HEIGHT <= rows_budget
+            or len(files) * FREQ_ROW_HEIGHT <= rows_budget * 0.55
+        ):
+            freq_row_h = FREQ_ROW_HEIGHT
+            shown_files = files
+        elif len(files) * MIN_FREQ_ROW_HEIGHT <= max_freq_h:
+            target = max(
+                len(files) * MIN_FREQ_ROW_HEIGHT,
+                min(max_freq_h, rows_budget * 0.55 if runs else max_freq_h),
+            )
+            freq_row_h = max(MIN_FREQ_ROW_HEIGHT, min(FREQ_ROW_HEIGHT, target / len(files)))
+            shown_files = files
+        else:
+            freq_row_h = MIN_FREQ_ROW_HEIGHT
+            max_slots = max(2, int(max_freq_h // MIN_FREQ_ROW_HEIGHT))
+            shown_files = files[: max_slots - 1]
+        freq_used_h = (len(shown_files) + (1 if len(shown_files) < len(files) else 0)) * freq_row_h
+
+    hist_avail_h = max(0.0, rows_budget - freq_used_h)
+    if not runs:
+        run_row_h = RUN_ROW_HEIGHT
+        shown_runs: list[dict[str, Any]] = []
+    elif len(runs) * RUN_ROW_HEIGHT <= hist_avail_h:
+        run_row_h = RUN_ROW_HEIGHT
+        shown_runs = runs
+    elif len(runs) * MIN_RUN_ROW_HEIGHT <= hist_avail_h:
+        run_row_h = hist_avail_h / len(runs)
+        shown_runs = runs
+    else:
+        run_row_h = MIN_RUN_ROW_HEIGHT
+        max_slots = max(2, int(hist_avail_h // MIN_RUN_ROW_HEIGHT))
+        shown_runs = runs[: max_slots - 1]
+
+    y = _history_section(c, report, runs, shown_runs, run_row_h, top, tz)
+    return _frequency_section(c, files, shown_files, freq_row_h, y + gap_between)
 
 
 def _about(c: _Canvas, report: dict[str, Any], top: float, tz_name: str) -> None:
-    c.text(LEFT, top + 3.0, "About this report", 7.5, bold=True, color=MUTED)
+    c.text(LEFT, top + 3.5, "About this report", 9.0, bold=True, color=MUTED)
     for index, line in enumerate(about_lines(report, tz_name)):
-        c.text(LEFT, top + 6.2 + index * 3.0, line, 6.8, color=MUTED)
-
-
-def _footer(c: _Canvas) -> None:
-    baseline = PAGE_H - MARGIN - 1.5
-    c.text(LEFT, baseline, "Reviewed by:", 8.5, color=TEXT)
-    start = LEFT + text_width("Reviewed by:", 8.5) + 2
-    c.line(start, baseline + 0.8, start + 70, baseline + 0.8, TEXT, 0.6)
-    date_x = start + 80
-    c.text(date_x, baseline, "Date:", 8.5, color=TEXT)
-    date_start = date_x + text_width("Date:", 8.5) + 2
-    c.line(date_start, baseline + 0.8, date_start + 40, baseline + 0.8, TEXT, 0.6)
+        c.text(LEFT, top + 7.5 + index * 3.2, line, 8.5, color=MUTED)
 
 
 def render(report: dict[str, Any]) -> bytes:
@@ -678,9 +821,8 @@ def render(report: dict[str, Any]) -> bytes:
     c = _Canvas()
     _header(c, report, generated)
     y = _kpis(c, report, 34.0)
-    y = _timeline(c, report, y + 4.0)
-    y = _jobs(c, report, y + 4.5, tz)
-    _about(c, report, y + 2.0, tz_name)
-    _footer(c)
+    y = _timeline(c, report, y + 5.0)
+    y = _tables(c, report, y + 5.0, tz)
+    _about(c, report, y + 2.5, tz_name)
     title = f"Usage report {fmt_period(report['period'])}"
     return _document(c.stream(), title)
