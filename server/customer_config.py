@@ -36,7 +36,12 @@ RATE_LIMIT_PER_MIN = 240
 # The device must be configured locally; it is never accepted from a request.
 CUSTOMER_DEVICE_ID = os.getenv("UFAM_CUSTOMER_DEVICE_ID", "").strip() or None
 TELEMETRY_TZ = os.getenv("TELEMETRY_TZ", "Asia/Kolkata").strip() or "Asia/Kolkata"
-TELEMETRY_DB_PATH = Path.home() / ".ufameasy" / "telemetry" / "ufameasy_sys.u5d"
+_telemetry_db_env = os.getenv("UFAM_TELEMETRY_DB", "").strip()
+TELEMETRY_DB_PATH = (
+    Path(_telemetry_db_env).expanduser()
+    if _telemetry_db_env
+    else (Path.home() / ".ufameasy" / "telemetry" / "ufameasy_sys.u5d")
+)
 # Optional trusted on-premise roots used only to backfill legacy files into
 # the server archive. Cloud deployments leave this unset and use uploads.
 LEGACY_GCODE_ROOTS = tuple(

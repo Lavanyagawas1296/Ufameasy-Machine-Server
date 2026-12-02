@@ -89,6 +89,8 @@ async def lifespan(app: FastAPI):
     mark_rmc_inflight_unknown()
     if CUSTOMER_MODE:
         from server import customer_config, customer_stats
+        from server.db import ensure_telemetry_db
+        ensure_telemetry_db(customer_config.TELEMETRY_DB_PATH)
         if customer_config.CUSTOMER_DEVICE_ID:
             try:
                 customer_stats.seed_machine_status(customer_config.CUSTOMER_DEVICE_ID)
@@ -262,7 +264,11 @@ async def customer_mode_middleware(request: Request, call_next):
     if not CUSTOMER_MODE:
         return await call_next(request)
     path = request.url.path
-    allowed = path in {"/", "/login", "/logout", "/health", "/customer", "/customer/"} or path.startswith("/customer-assets/") or path.startswith("/api/customer/")
+    allowed = (
+        path in {"/", "/login", "/logout", "/health", "/customer", "/customer/", "/api/ingest/events"}
+        or path.startswith("/customer-assets/")
+        or path.startswith("/api/customer/")
+    )
     if not allowed:
         return Response(status_code=404, headers={"Cache-Control": "no-store"})
     response = await call_next(request)
@@ -592,3 +598,5 @@ async def websocket_endpoint(websocket: WebSocket):
 if not CUSTOMER_MODE:
     app.include_router(router)
 app.include_router(customer_router)
+from server.ingest_routes import ingest_router
+app.include_router(ingest_router)
