@@ -470,14 +470,8 @@ def _kpis(c: _Canvas, report: dict[str, Any], top: float) -> float:
     totals = report["totals"]
     counts = job_counts(report)
     gap, h = 4.0, 24.0
-    w2 = (CONTENT_W - gap) / 2
-    first_row = (
-        ("Total run time", fmt_duration(totals["running_seconds"]),
-         [f"Paused {fmt_duration(totals['paused_seconds'])} · Idle {fmt_duration(totals['idle_seconds'])}"], None, False),
-        ("Parts completed", "—", ["Tracking not enabled"], None, True),
-    )
-    for index, (label, value, subs, tone, waiting) in enumerate(first_row):
-        _card(c, LEFT + index * (w2 + gap), top, w2, h, label, value, subs, tone, waiting)
+    _card(c, LEFT, top, CONTENT_W, h, "Total run time", fmt_duration(totals["running_seconds"]),
+          [f"Paused {fmt_duration(totals['paused_seconds'])} · Idle {fmt_duration(totals['idle_seconds'])}"], None, False)
     started = counts["started"]
     w4 = (CONTENT_W - 3 * gap) / 4
     second_row = (

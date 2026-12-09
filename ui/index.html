@@ -2592,16 +2592,6 @@
           <div class="kpi-sub" id="rtStateSub">No active print job</div>
         </div>
 
-        <!-- Connection -->
-        <div class="kpi-card">
-          <div class="kpi-header">
-            <span>Connection</span>
-            <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-          </div>
-          <div class="kpi-val" id="kpiConnVal" style="color:var(--green);">Connected</div>
-          <div class="kpi-sub" id="kpiConnSub">WebSocket live</div>
-        </div>
-
         <div class="kpi-card">
           <div class="kpi-header">
             <span>Machine hrs</span>
@@ -4053,6 +4043,9 @@
     const rmcOwnsJobDisplay = Boolean(
       selectedRmcState && !isDeviceStale(selectedRmcState, selectedDid)
     );
+    // Any RMC state (fresh or stale) owns the Machine State card; otherwise
+    // telemetry wrote IDLE while updateRmcUI wrote OFFLINE, and they alternated.
+    const rmcOwnsStateCard = Boolean(selectedRmcState);
 
     if (data.current_file && !rmcOwnsJobDisplay) {
       const fn = String(data.current_file).trim();
@@ -4090,7 +4083,7 @@
       rtPower.textContent = Number.isFinite(p) ? `${p.toFixed(1)}%` : '—';
     }
 
-    if (!rmcOwnsJobDisplay) {
+    if (!rmcOwnsStateCard) {
       const isPrinting = isLaser || (data.current_layer != null && data.current_layer > 0);
       if (rtState) rtState.innerHTML = `<span class="status-pill ${isPrinting ? 'on' : 'off'}">${isPrinting ? 'PRINTING' : 'IDLE'}</span>`;
       if (rtStateVal) rtStateVal.textContent = isPrinting ? 'Printing' : 'Idle';
@@ -4114,9 +4107,12 @@
     if (rtPowder) rtPowder.innerHTML = pill(false);
     if (rtLight) rtLight.innerHTML = pill(false);
     if (rtPower) rtPower.textContent = '—';
-    if (rtState) rtState.innerHTML = '<span class="status-pill off">IDLE</span>';
-    if (rtStateVal) rtStateVal.textContent = 'Idle';
-    if (rtStateSub) rtStateSub.textContent = 'No active print job';
+    const clearDid = deviceSelect ? deviceSelect.value : null;
+    if (!(clearDid && rmcStates[clearDid])) {
+      if (rtState) rtState.innerHTML = '<span class="status-pill off">IDLE</span>';
+      if (rtStateVal) rtStateVal.textContent = 'Idle';
+      if (rtStateSub) rtStateSub.textContent = 'No active print job';
+    }
     if (estPowder) estPowder.textContent = '—';
     if (estEfficiency) estEfficiency.textContent = '—';
     if (estEnergy) estEnergy.textContent = '—';
@@ -4918,6 +4914,9 @@
       return false;
     }
     if (!stream.enabled || stream.provider !== "webrtc" || !stream.webrtc_url) return false;
+    // MediaMTX not running (e.g. :8889 refused) -> use the MJPEG feed instead.
+    const h = stream.health || {};
+    if (h.online === false && /unavailable/i.test(h.detail || "")) return false;
 
     activeCameraDevice = deviceId;
     cameraCollapsed.style.display = "none";

@@ -225,7 +225,7 @@ class UsageReportPdfTests(unittest.TestCase):
         for expected in ("Usage report", "Run time, jobs and faults for the selected period.",
                          "Machine: ", "Router (Bay 3)", "Period: ", "10 Nov 2026 to 11 Nov 2026",
                          "Generated: ", "11 Nov 2026, 12:00 IST", "Jobs started", "Stopped before the end", "Machine faults",
-                         "Emergency stop or lost", "Parts completed", "Operator",
+                         "Emergency stop or lost", "Operator",
                          "Stopped by oper", "Emergency stop", "Machine fault",
                          "Running", "Paused", "Idle", "Off",
                          "File frequency", "Runs", "Completed", "Stopped", "Total run time",

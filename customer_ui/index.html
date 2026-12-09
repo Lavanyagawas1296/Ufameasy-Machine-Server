@@ -69,7 +69,6 @@
       <div class="period-actions">
         <a class="button primary" id="downloadPdf" href="api/customer/report/usage.pdf" download>Download PDF</a>
         <a class="button" id="downloadCsv" href="api/customer/report/jobs.csv" download>Download CSV</a>
-        <button class="button" id="printReport" type="button">Print</button>
       </div>
       <p class="inline-error date-error" id="dateError" role="alert" hidden></p>
     </section>
@@ -93,10 +92,6 @@
           <div class="kpi-head"><span class="kpi-icon kpi-icon-navy" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span><h2>Total run time</h2></div>
           <p class="kpi-value" id="kpiRun">—</p><p class="kpi-sub" id="kpiRunSub"></p>
         </article>
-        <article class="card kpi kpi-wide kpi-waiting">
-          <div class="kpi-head"><span class="kpi-icon kpi-icon-muted" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg></span><h2>Parts completed</h2></div>
-          <p class="kpi-value muted">—</p><p class="kpi-sub" title="Parts tracking is not enabled">Tracking not enabled</p>
-        </article>
         <article class="card kpi">
           <div class="kpi-head"><span class="kpi-icon kpi-icon-navy" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg></span><h2>Jobs run</h2></div>
           <p class="kpi-value" id="kpiJobs">—</p><p class="kpi-sub">Jobs started</p><p class="kpi-sub" id="kpiJobsSub"></p>
@@ -113,6 +108,15 @@
           <div class="kpi-head"><span class="kpi-icon kpi-icon-bad" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span><h2>Machine faults</h2></div>
           <p class="kpi-value tone-bad" id="kpiFaults">—</p><p class="kpi-sub">Emergency stop or lost connection</p>
         </article>
+      </section>
+
+      <section class="card parts-card" aria-labelledby="partsTitle">
+        <div class="card-head">
+          <h2 id="partsTitle">Parts by mould</h2>
+          <span class="subtle" id="partsHint"></span>
+        </div>
+        <div class="parts-list" id="partsList"></div>
+        <p class="empty-state" id="partsEmpty" hidden>No parts counted in this period.</p>
       </section>
 
       <section class="card timeline-card" aria-labelledby="timelineTitle">

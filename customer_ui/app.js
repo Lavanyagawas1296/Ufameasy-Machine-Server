@@ -107,7 +107,6 @@ function setActionsEnabled(enabled) {
     link.classList.toggle("is-disabled", !enabled);
     if (enabled) link.removeAttribute("aria-disabled"); else link.setAttribute("aria-disabled", "true");
   }
-  $("printReport").disabled = !enabled;
 }
 
 function updateDownloadLinks() {
@@ -238,6 +237,7 @@ function renderReport(d) {
   setText("printGenerated", `${fmtDateTime(generated)} IST`);
   renderRunning(d);
   renderKpis(d);
+  renderParts(d);
   renderTimeline(d);
   renderFrequency(d);
   renderJobs(d);
@@ -322,6 +322,21 @@ function renderKpis(d) {
   setText("kpiDoneSub", c.started ? `${Math.round((100 * c.completed) / c.started)}% of jobs started` : "");
   setText("kpiStopped", fmtNumber.format(c.stopped));
   setText("kpiFaults", fmtNumber.format(c.faults));
+}
+
+// ---------------------------------------------------------------- parts by mould
+// Shown exactly as UFAMeasy counts them (server: production_report in customer_report.py).
+function renderParts(d) {
+  const box = $("partsList"), p = d.production || { parts: 0, moulds: [] };
+  clear(box);
+  for (const mould of p.moulds) {
+    box.append(el("div", { class: "part-row" }, [
+      el("span", { class: "part-row-name", text: mould.mould }),
+      el("strong", { text: plural(mould.parts, "part") }),
+    ]));
+  }
+  $("partsEmpty").hidden = p.moulds.length > 0;
+  setText("partsHint", "");
 }
 
 const STATE_LABELS = { running: "Running", paused: "Paused", idle: "Idle", off: "Off" };
@@ -578,12 +593,6 @@ addEventListener("afterprint", () => {
   if (printTitle !== null) { document.title = printTitle; printTitle = null; }
 });
 
-function printReport() {
-  if (!R.valid) return;
-  if (R.loading || R.debounce || !R.data) { R.printWhenReady = true; return; }   // print once the new period is shown
-  window.print();
-}
-
 // ---------------------------------------------------------------- file preview
 async function viewFile(name, trigger) {
   const modal = $("fileModal");
@@ -763,7 +772,6 @@ function guardDownload(event) {
 }
 $("downloadPdf").addEventListener("click", guardDownload);
 $("downloadCsv").addEventListener("click", guardDownload);
-$("printReport").addEventListener("click", printReport);
 $("moreJobs").addEventListener("click", () => { R.allRuns = !R.allRuns; if (R.data) renderJobs(R.data); });
 if ($("mobileJobsToggle")) $("mobileJobsToggle").addEventListener("click", () => $("moreJobs").click());
 

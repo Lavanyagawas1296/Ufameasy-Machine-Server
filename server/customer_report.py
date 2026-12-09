@@ -370,7 +370,115 @@ def usage_report(device_id: str, start_day: date, end_day: date, *, now: datetim
         "jobs_truncated": len(job_groups) > len(jobs),
         "files": files,
         "signins": ufameasy_signins(period_start, period_end, show_operator),
+        "production": production_report(period_start, period_end, show_operator),
     }
+
+
+_OPEN_STATUSES = {"started", "resumed"}
+
+
+def _text(value: object) -> str:
+    return " ".join(str(value).split()) if isinstance(value, (str, int, float)) else ""
+
+
+def production_report(start: datetime, end: datetime, show_operator: bool) -> dict[str, Any]:
+    """Parts (hardening entries) per mould, exactly as UFAMeasy reports them.
+
+    UFAMeasy puts a ``details.production`` block on every PrintJobEvent. It decides
+    what one part is: all files of one part share a ``record_id``, and the one
+    event that added +1 to the mould's count has ``counted: true``. We only show
+    that; we never count parts ourselves. A part is in the period when its
+    counted event is. Events without a production block (older UFAMeasy) are ignored.
+    """
+    events = stats._print_events()
+    latest_event_id = events[-1][1] if events else None
+    records: dict[str, dict[str, Any]] = {}
+    file_changes = stats._state_change_values("current_file")
+    file_index, current_file = 0, ""
+    for timestamp, event_id, _session, payload in events:
+        while file_index < len(file_changes) and file_changes[file_index][:2] <= (timestamp, event_id):
+            value = file_changes[file_index][2]
+            current_file = stats.file_basename(value) if isinstance(value, str) and value.strip() else ""
+            file_index += 1
+        details = payload.get("details")
+        prod = details.get("production") if isinstance(details, dict) else None
+        if not isinstance(prod, dict):
+            continue
+        record_id = _text(prod.get("record_id"))
+        if not record_id:
+            continue
+        record = records.setdefault(record_id, {"mould": "", "counted": None, "runs": {}})
+        record["mould"] = _text(prod.get("mould")) or record["mould"]
+        if prod.get("counted") is True:
+            record["counted"] = (timestamp, prod.get("count_number"), payload)
+        elif str(payload.get("status") or "").lower() == "completed" and "first_completed" not in record:
+            # Fallback when the event that carried counted=true never arrived
+            # (e.g. sent by an older UFAMeasy): UFAMeasy counts an entry on its
+            # first completed file, so use that.
+            record["first_completed"] = (timestamp, None, payload)
+        run_id = _text(prod.get("run_id")) or f"event:{event_id}"
+        run = record["runs"].setdefault(run_id, {"events": [], "label": ""})
+        face, edge = _text(prod.get("face")), _text(prod.get("edge"))
+        label = " / ".join(part for part in (face, edge) if part)
+        run["label"] = label or run["label"]
+        run["file"] = run.get("file") or stats._real_file_name(current_file, payload)
+        run["events"].append((event_id, str(payload.get("status") or "").lower(), payload, prod))
+
+    moulds: dict[str, dict[str, Any]] = {}
+    for record_id, record in records.items():
+        if record["counted"] is None:
+            record["counted"] = record.get("first_completed")
+        if record["counted"] is None:
+            continue
+        counted_at, count_number, counted_payload = record["counted"]
+        if not start <= counted_at < end:
+            continue
+        files = []
+        for run in record["runs"].values():
+            last_id, last_status, last_payload, last_prod = run["events"][-1]
+            if last_status in _OPEN_STATUSES:
+                result = "running" if last_id == latest_event_id else "open"
+            else:
+                result = last_status or "open"
+            earlier = [
+                {"status": status, "reason": _text(prod.get("machine_reason")) or None}
+                for event_id, status, _payload, prod in run["events"]
+                if status in ("failed", "stopped", "aborted") and event_id != last_id
+            ]
+            seconds = stats._number(last_payload.get("elapsed_seconds"))
+            files.append({
+                "label": run["label"] or run["file"] or "No file name",
+                "file_name": run["file"],
+                "result": result,
+                "reason": _text(last_prod.get("machine_reason")) or None,
+                "run_seconds": round(seconds) if seconds is not None else None,
+                "tries": max(1, sum(status == "started" for _id, status, _p, _pr in run["events"])),
+                "earlier": earlier,
+            })
+        results = {file["result"] for file in files}
+        if results == {"completed"}:
+            state_name = "complete"
+        elif results & {"running", "paused"}:
+            state_name = "in_progress"
+        else:
+            state_name = "partial"
+        mould_name = record["mould"] or "Unknown mould"
+        operator = stats._job_operator(counted_payload) if show_operator else stats.UNKNOWN_OPERATOR
+        mould = moulds.setdefault(mould_name.casefold(), {"mould": mould_name, "parts": 0, "entries": []})
+        mould["parts"] += 1
+        mould["entries"].append({
+            "record_id": record_id,
+            "count_number": count_number if isinstance(count_number, int) else None,
+            "counted_at": stats.iso_utc(counted_at),
+            "operator": operator,
+            "state": state_name,
+            "files": files,
+        })
+
+    for mould in moulds.values():
+        mould["entries"].sort(key=lambda entry: entry["counted_at"], reverse=True)
+    ordered = sorted(moulds.values(), key=lambda m: (-m["parts"], m["mould"].casefold()))
+    return {"parts": sum(m["parts"] for m in ordered), "moulds": ordered}
 
 
 def ufameasy_signins(start: datetime, end: datetime, show_operator: bool, limit: int = 50) -> list[dict[str, Any]]:
