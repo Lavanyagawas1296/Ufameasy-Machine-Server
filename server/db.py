@@ -1,26 +1,244 @@
+"""Server database access.
+
+Backend selection
+-----------------
+* ``DATABASE_URL`` set (``postgresql+psycopg://...``): PostgreSQL. This is the
+  production/VPS backend.  The schema is managed by Alembic (``migrations/``)
+  and applied automatically by :func:`init_db`.  Machine telemetry lives in the
+  same database (``telemetry_events``).
+* ``DATABASE_URL`` empty: SQLite fallback (``server/data/params.db`` plus the
+  telemetry file at ``UFAM_TELEMETRY_DB``).  Used by the test-suite and by
+  single-PC installs.
+
+Callers use one API for both: ``get_conn()`` returns a connection whose
+``execute(sql, params)`` accepts ``?`` placeholders and whose rows support
+``row["col"]``, ``row[0]`` and ``dict(row)``.  SQL must stay in the common
+subset of SQLite and PostgreSQL (``ON CONFLICT ... DO ...`` is fine,
+``INSERT OR IGNORE`` / ``COLLATE NOCASE`` / ``json_extract`` are not).
+"""
+
+from __future__ import annotations
+
 import json
+import os
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from threading import Lock
+from typing import Any, Iterator
 
+import psycopg
+
+from server import schema
 
 DB_PATH = Path(__file__).resolve().parent / "data" / "params.db"
 DATA_DIR = Path(__file__).resolve().parent / "data"
 RMC_FILES_DIR = Path(__file__).resolve().parent / "data" / "rmc_files"
+REPO_ROOT = Path(__file__).resolve().parent.parent
 _telemetry_index_attempted: set[Path] = set()
 _telemetry_index_lock = Lock()
+_engines: dict[str, Any] = {}
+_engines_lock = Lock()
+
+# Catch these instead of sqlite3.Error / sqlite3.IntegrityError.
+DBError = (sqlite3.Error, psycopg.Error)
+IntegrityError = (sqlite3.IntegrityError, psycopg.IntegrityError)
+
+
+# ---------------------------------------------------------------------------
+# Backend selection and connections
+# ---------------------------------------------------------------------------
+
+def database_url() -> str:
+    return os.getenv("DATABASE_URL", "").strip()
+
+
+def using_postgres() -> bool:
+    return database_url().startswith("postgresql")
+
+
+def get_engine(url: str | None = None):
+    """Return the pooled SQLAlchemy engine for *url* (default ``DATABASE_URL``)."""
+    from sqlalchemy import create_engine, event
+    from psycopg.types.json import set_json_loads
+
+    url = url or database_url()
+    with _engines_lock:
+        engine = _engines.get(url)
+        if engine is None:
+            engine = create_engine(
+                url,
+                pool_size=int(os.getenv("DB_POOL_SIZE", "10")),
+                max_overflow=int(os.getenv("DB_POOL_OVERFLOW", "20")),
+                pool_pre_ping=True,
+                pool_recycle=1800,
+            )
+
+            @event.listens_for(engine, "connect")
+            def _on_connect(dbapi_conn, _record):
+                # Hand JSON/JSONB back as text so callers keep using json.loads,
+                # exactly as with the SQLite backend.
+                set_json_loads(_json_as_text, dbapi_conn)
+
+            _engines[url] = engine
+        return engine
+
+
+def _json_as_text(value):
+    return value if isinstance(value, str) else bytes(value).decode("utf-8")
+
+
+@lru_cache(maxsize=512)
+def _to_pg_sql(sql: str) -> str:
+    return sql.replace("%", "%%").replace("?", "%s")
+
+
+class Row(dict):
+    """Row usable as ``row["col"]``, ``row[0]`` and ``dict(row)`` (like sqlite3.Row)."""
+
+    __slots__ = ("_values",)
+
+    def __init__(self, names, values):
+        super().__init__(zip(names, values))
+        self._values = tuple(values)
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+    def __iter__(self):
+        return iter(self._values)
+
+
+def _row_factory(cursor):
+    names = [column.name for column in (cursor.description or ())]
+    return lambda values: Row(names, values)
+
+
+class PgConnection:
+    """Thin sqlite3-compatible facade over a pooled psycopg connection."""
+
+    def __init__(self, raw):
+        self._raw = raw
+        self._pg = raw.driver_connection
+
+    def execute(self, sql: str, params=()):
+        cursor = self._pg.cursor(row_factory=_row_factory)
+        cursor.execute(_to_pg_sql(sql), tuple(params) if params else None)
+        return cursor
+
+    def executemany(self, sql: str, seq_of_params):
+        cursor = self._pg.cursor(row_factory=_row_factory)
+        cursor.executemany(_to_pg_sql(sql), [tuple(p) for p in seq_of_params])
+        return cursor
+
+    def commit(self) -> None:
+        self._pg.commit()
+
+    def rollback(self) -> None:
+        self._pg.rollback()
+
+    def close(self) -> None:
+        if self._raw is not None:
+            self._raw.close()  # returns the connection to the pool (rolled back)
+            self._raw = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            if exc_type is None:
+                self.commit()
+            else:
+                self.rollback()
+        finally:
+            self.close()
+        return False
 
 
 def get_conn():
+    """Open a connection to the main server database (caller closes it)."""
+    if using_postgres():
+        return PgConnection(get_engine().raw_connection())
     conn = sqlite3.connect(DB_PATH, timeout=5)
     conn.execute("PRAGMA busy_timeout=5000")
     conn.row_factory = sqlite3.Row
     return conn
 
 
+def get_telemetry_conn(*, readonly: bool = True):
+    """Open the telemetry store.
+
+    PostgreSQL: the main database.  SQLite: ``UFAM_TELEMETRY_DB`` (read-only
+    unless *readonly* is False).  Raises ``FileNotFoundError`` when a
+    read-only SQLite telemetry file does not exist yet.
+    """
+    if using_postgres():
+        return get_conn()
+    from server import customer_config
+
+    path = Path(customer_config.TELEMETRY_DB_PATH)
+    if not readonly:
+        ensure_telemetry_db(path)
+        conn = sqlite3.connect(str(path), timeout=5)
+    else:
+        if not path.is_file():
+            raise FileNotFoundError(str(path))
+        try:
+            ensure_telemetry_timestamp_index(path)
+        except OSError:
+            pass
+        # Read-only mode still sees the workbench's SQLite WAL.
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+@contextmanager
+def transaction() -> Iterator[Any]:
+    """Yield a connection; commit on success, roll back on error, always close."""
+    conn = get_conn()
+    try:
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@contextmanager
+def connection() -> Iterator[Any]:
+    """Yield a read connection that is always closed."""
+    conn = get_conn()
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Schema
+# ---------------------------------------------------------------------------
+
+def run_migrations(url: str | None = None) -> None:
+    """Apply Alembic migrations up to head (PostgreSQL)."""
+    from alembic import command
+    from alembic.config import Config
+
+    cfg = Config(str(REPO_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(REPO_ROOT / "migrations"))
+    cfg.attributes["database_url"] = url or database_url()
+    command.upgrade(cfg, "head")
+
+
 def ensure_telemetry_timestamp_index(db_path: Path) -> None:
-    """Add the telemetry timestamp index only when the external DB lacks one."""
+    """SQLite only: add the timestamp index when the external DB lacks one."""
     path = Path(db_path).resolve()
     if not path.is_file():
         return
@@ -33,15 +251,13 @@ def ensure_telemetry_timestamp_index(db_path: Path) -> None:
         conn = sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=0)
         indexes = conn.execute("PRAGMA index_list(telemetry_events)").fetchall()
         for index in indexes:
-            index_name = index[1]
-            columns = conn.execute(f'PRAGMA index_info("{index_name}")').fetchall()
+            columns = conn.execute(f'PRAGMA index_info("{index[1]}")').fetchall()
             if columns and columns[0][2] == "timestamp":
                 return
         conn.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_timestamp ON telemetry_events(timestamp)")
         conn.commit()
     except (sqlite3.Error, OSError):
-        # The active workbench database may be exclusively locked.  Customer
-        # reads remain available through the immutable read-only connection.
+        # The active workbench database may be exclusively locked.
         return
     finally:
         if conn is not None:
@@ -49,7 +265,13 @@ def ensure_telemetry_timestamp_index(db_path: Path) -> None:
 
 
 def ensure_telemetry_db(db_path: Path) -> None:
-    """Create the server-side telemetry SQLite DB with WAL and indexes if missing."""
+    """SQLite only: create the server-side telemetry DB if missing.
+
+    No-op on PostgreSQL, where ``telemetry_events`` is part of the migrated
+    schema.
+    """
+    if using_postgres():
+        return
     path = Path(db_path).expanduser()
     if path.exists():
         return
@@ -72,214 +294,103 @@ def ensure_telemetry_db(db_path: Path) -> None:
             )
             """
         )
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_telemetry_event_id ON telemetry_events(event_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_telemetry_timestamp ON telemetry_events(timestamp)"
-        )
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_telemetry_event_id ON telemetry_events(event_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_timestamp ON telemetry_events(timestamp)")
         conn.commit()
     finally:
         conn.close()
 
 
-def init_db():
-    RMC_FILES_DIR.mkdir(parents=True, exist_ok=True)
+def _init_sqlite() -> None:
+    from sqlalchemy import create_engine
+
+    engine = create_engine(f"sqlite:///{Path(DB_PATH).as_posix()}")
+    try:
+        schema.metadata.create_all(engine, tables=list(schema.MAIN_TABLES))
+    finally:
+        engine.dispose()
     conn = sqlite3.connect(DB_PATH)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS param_snapshots (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                slice_idx TEXT NOT NULL,
-                param_id TEXT NOT NULL,
-                field TEXT,
-                domain TEXT,
-                value TEXT,
-                unit TEXT,
-                timestamp TEXT,
-                received_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS devices (
-                device_id TEXT PRIMARY KEY,
-                name TEXT,
-                last_seen TEXT
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS sessions (
-                session_id TEXT PRIMARY KEY,
-                device_id TEXT,
-                file_name TEXT,
-                total_layers INT,
-                status TEXT,
-                started_at TEXT,
-                ended_at TEXT,
-                FOREIGN KEY (device_id) REFERENCES devices (device_id)
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS slice_data (
-                id INTEGER PRIMARY KEY,
-                session_id TEXT,
-                slice_index INT,
-                params_json TEXT,
-                recorded_at TEXT,
-                FOREIGN KEY (session_id) REFERENCES sessions (session_id)
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS runtime_log (
-                id INTEGER PRIMARY KEY,
-                session_id TEXT,
-                current_layer INT,
-                execution_state TEXT,
-                laser_on INT,
-                gas_enabled INT,
-                laser_power REAL,
-                laser_power_pct REAL,
-                machine_connected INT,
-                connection_state TEXT,
-                powder_enabled INT,
-                shielding_enabled INT,
-                light_enabled INT,
-                feeder_last_purge TEXT,
-                elapsed_seconds REAL,
-                estimated_seconds REAL,
-                remaining_seconds REAL,
-                feed_override_pct REAL,
-                working_distance_mm REAL,
-                spot_size_um REAL,
-                melt_pool_high REAL,
-                melt_pool_low REAL,
-                closed_loop_control INT,
-                post_processor TEXT,
-                enable_gcode_arcs INT,
-                include_gcode_comments INT,
-                jog_speed_pct REAL,
-                rotary_speed_pct REAL,
-                jog_step_mm REAL,
-                MAX_LASER_POWER REAL,
-                progress_pct REAL,
-                xma TEXT,
-                xmr TEXT,
-                time_remaining TEXT,
-                recorded_at TEXT,
-                FOREIGN KEY (session_id) REFERENCES sessions (session_id)
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS rmc_commands (
-                cmd_id TEXT PRIMARY KEY,
-                device_id TEXT NOT NULL,
-                action TEXT NOT NULL,
-                params_json TEXT NOT NULL,
-                issued_by TEXT NOT NULL,
-                issued_at TEXT NOT NULL,
-                status TEXT NOT NULL,
-                reason_code TEXT,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS rmc_command_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                cmd_id TEXT NOT NULL,
-                status TEXT NOT NULL,
-                reason_code TEXT,
-                message TEXT,
-                recorded_at TEXT NOT NULL,
-                FOREIGN KEY (cmd_id) REFERENCES rmc_commands (cmd_id)
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS rmc_control_locks (
-                device_id TEXT PRIMARY KEY,
-                issued_by TEXT NOT NULL,
-                client_id TEXT NOT NULL DEFAULT '',
-                operator_name TEXT NOT NULL DEFAULT '',
-                acquired_at TEXT NOT NULL,
-                touched_at TEXT NOT NULL
-            )
-            """
-        )
-        device_columns = {row[1] for row in conn.execute("PRAGMA table_info(devices)")}
-        if "machine_ip" not in device_columns:
-            conn.execute("ALTER TABLE devices ADD COLUMN machine_ip TEXT")
-        lock_columns = {row[1] for row in conn.execute("PRAGMA table_info(rmc_control_locks)")}
-        if "client_id" not in lock_columns:
-            conn.execute("ALTER TABLE rmc_control_locks ADD COLUMN client_id TEXT NOT NULL DEFAULT ''")
-        if "operator_name" not in lock_columns:
-            conn.execute("ALTER TABLE rmc_control_locks ADD COLUMN operator_name TEXT NOT NULL DEFAULT ''")
-        conn.execute("""CREATE TABLE IF NOT EXISTS rmc_lock_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL, event TEXT NOT NULL,
-            issued_by TEXT NOT NULL, operator_name TEXT NOT NULL, recorded_at TEXT NOT NULL)""")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS rmc_server_files (
-                file_id TEXT PRIMARY KEY,
-                display_name TEXT NOT NULL,
-                size INTEGER NOT NULL,
-                sha256 TEXT NOT NULL UNIQUE,
-                uploaded_by TEXT NOT NULL,
-                uploaded_at TEXT NOT NULL,
-                stored_name TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS gcode_files (
-                sha256 TEXT PRIMARY KEY,
-                file_name TEXT NOT NULL,
-                size INTEGER NOT NULL,
-                first_seen TEXT NOT NULL,
-                last_seen TEXT NOT NULL,
-                device_id TEXT
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS net_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                device_id TEXT,
-                client_ip TEXT,
-                client_id TEXT,
-                value REAL,
-                detail TEXT
-            )
-            """
-        )
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_net_events_ts ON net_events(ts)")
-        conn.execute(
-            "DELETE FROM net_events WHERE ts < ?",
-            ((datetime.now(timezone.utc) - timedelta(days=14)).isoformat(),),
-        )
+        # Columns added after the first releases (older params.db files).
+        legacy_columns = {
+            "devices": (("machine_ip", "TEXT"), ("company_id", "INTEGER"), ("site_id", "INTEGER")),
+            "rmc_control_locks": (
+                ("client_id", "TEXT NOT NULL DEFAULT ''"),
+                ("operator_name", "TEXT NOT NULL DEFAULT ''"),
+            ),
+        }
+        for table, columns in legacy_columns.items():
+            existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            for name, ddl in columns:
+                if name not in existing:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
         conn.commit()
     finally:
         conn.close()
 
+
+def init_db() -> None:
+    RMC_FILES_DIR.mkdir(parents=True, exist_ok=True)
+    if using_postgres():
+        run_migrations()
+    else:
+        Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+        _init_sqlite()
+    # Network diagnostics are short-lived; machine telemetry is kept forever.
+    with transaction() as conn:
+        conn.execute(
+            "DELETE FROM net_events WHERE ts < ?",
+            ((datetime.now(timezone.utc) - timedelta(days=14)).isoformat(),),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Value coercion (PostgreSQL is strictly typed; SQLite was not)
+# ---------------------------------------------------------------------------
+
+def _as_int(value):
+    if value is None or isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, bool):
+        return int(value)
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_float(value):
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_text(value):
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (dict, list)):
+        return json.dumps(value)
+    return str(value)
+
+
+def _coerce(value, type_):
+    from sqlalchemy import Float, Integer
+
+    if type_ is Integer:
+        return _as_int(value)
+    if type_ is Float:
+        return _as_float(value)
+    return _as_text(value)
+
+
+# ---------------------------------------------------------------------------
+# Network diagnostics
+# ---------------------------------------------------------------------------
 
 def insert_net_event(
     kind: str,
@@ -291,42 +402,33 @@ def insert_net_event(
     ts: str | None = None,
 ) -> None:
     """Store one network diagnostic event without retaining a DB connection."""
-    conn = None
-    try:
-        conn = get_conn()
+    with transaction() as conn:
         conn.execute(
             """INSERT INTO net_events (ts, kind, device_id, client_ip, client_id, value, detail)
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (ts or datetime.now(timezone.utc).isoformat(), kind, device_id, client_ip,
-             client_id, value, detail),
+             client_id, _as_float(value), detail),
         )
-        conn.commit()
-    finally:
-        if conn is not None:
-            conn.close()
 
 
 def query_net_events(since: str, limit: int | None = None) -> list[dict]:
     """Return diagnostic events newer than *since*, newest first."""
-    conn = None
-    try:
-        conn = get_conn()
-        sql = "SELECT * FROM net_events WHERE ts >= ? ORDER BY ts DESC, id DESC"
-        params: tuple = (since,)
-        if limit is not None:
-            sql += " LIMIT ?"
-            params += (limit,)
+    sql = "SELECT * FROM net_events WHERE ts >= ? ORDER BY ts DESC, id DESC"
+    params: tuple = (since,)
+    if limit is not None:
+        sql += " LIMIT ?"
+        params += (limit,)
+    with connection() as conn:
         return [dict(row) for row in conn.execute(sql, params).fetchall()]
-    finally:
-        if conn is not None:
-            conn.close()
 
+
+# ---------------------------------------------------------------------------
+# Devices and tenancy
+# ---------------------------------------------------------------------------
 
 def register_device(device_id, name):
     now = datetime.now(timezone.utc).isoformat()
-    conn = None
-    try:
-        conn = sqlite3.connect(DB_PATH)
+    with transaction() as conn:
         conn.execute(
             """
             INSERT INTO devices (device_id, name, last_seen)
@@ -337,185 +439,174 @@ def register_device(device_id, name):
             """,
             (device_id, name, now),
         )
-        conn.commit()
-    finally:
-        if conn is not None:
-            conn.close()
 
 
 def set_device_ip(device_id, machine_ip):
-    """Store the LAN IP the machine reported for itself (replaces hard-coded IPs)."""
-    with sqlite3.connect(DB_PATH) as conn:
+    """Store the LAN IP the machine reported for itself."""
+    with transaction() as conn:
         conn.execute("UPDATE devices SET machine_ip = ? WHERE device_id = ?", (machine_ip, device_id))
 
 
 def get_device_by_ip(machine_ip):
-    with sqlite3.connect(DB_PATH) as conn:
+    with connection() as conn:
         row = conn.execute("SELECT device_id FROM devices WHERE machine_ip = ?", (machine_ip,)).fetchone()
     return row[0] if row else None
 
 
+def list_devices() -> list[dict]:
+    with connection() as conn:
+        return [dict(row) for row in conn.execute("SELECT * FROM devices ORDER BY device_id").fetchall()]
+
+
+def device_exists(device_id: str) -> bool:
+    with connection() as conn:
+        return conn.execute("SELECT 1 FROM devices WHERE device_id = ?", (device_id,)).fetchone() is not None
+
+
+def ensure_company(name: str) -> int:
+    now = datetime.now(timezone.utc).isoformat()
+    with transaction() as conn:
+        conn.execute(
+            "INSERT INTO companies (name, created_at) VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
+            (name, now),
+        )
+        return int(conn.execute("SELECT company_id FROM companies WHERE name = ?", (name,)).fetchone()[0])
+
+
+def ensure_site(company_id: int, name: str) -> int:
+    now = datetime.now(timezone.utc).isoformat()
+    with transaction() as conn:
+        conn.execute(
+            """INSERT INTO sites (company_id, name, created_at) VALUES (?, ?, ?)
+               ON CONFLICT(company_id, name) DO NOTHING""",
+            (company_id, name, now),
+        )
+        return int(conn.execute(
+            "SELECT site_id FROM sites WHERE company_id = ? AND name = ?", (company_id, name)
+        ).fetchone()[0])
+
+
+def assign_device(device_id: str, company_id: int, site_id: int, name: str | None = None) -> None:
+    """Create the device if needed and attach it to a company site."""
+    with transaction() as conn:
+        conn.execute(
+            """INSERT INTO devices (device_id, name, company_id, site_id) VALUES (?, ?, ?, ?)
+               ON CONFLICT(device_id) DO UPDATE SET company_id = excluded.company_id,
+                   site_id = excluded.site_id""",
+            (device_id, name or device_id, company_id, site_id),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Sessions and runtime data
+# ---------------------------------------------------------------------------
+
+def _ensure_device_row(conn, device_id) -> None:
+    # sessions.device_id is a foreign key on PostgreSQL.
+    if device_id:
+        conn.execute(
+            "INSERT INTO devices (device_id, name) VALUES (?, ?) ON CONFLICT(device_id) DO NOTHING",
+            (device_id, device_id),
+        )
+
+
 def create_session(session_id, device_id, file_name, total_layers):
     now = datetime.now(timezone.utc).isoformat()
-    with sqlite3.connect(DB_PATH) as conn:
+    with transaction() as conn:
+        _ensure_device_row(conn, device_id)
         conn.execute(
             """
-            INSERT INTO sessions (
-                session_id,
-                device_id,
-                file_name,
-                total_layers,
-                status,
-                started_at,
-                ended_at
-            )
+            INSERT INTO sessions (session_id, device_id, file_name, total_layers, status, started_at, ended_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (session_id, device_id, file_name, total_layers, "running", now, None),
+            (session_id, device_id, _as_text(file_name), _as_int(total_layers), "running", now, None),
         )
 
 
 def close_session(session_id, status):
     now = datetime.now(timezone.utc).isoformat()
-    with sqlite3.connect(DB_PATH) as conn:
+    with transaction() as conn:
         conn.execute(
-            """
-            UPDATE sessions
-            SET status = ?, ended_at = ?
-            WHERE session_id = ?
-            """,
+            "UPDATE sessions SET status = ?, ended_at = ? WHERE session_id = ?",
             (status, now, session_id),
         )
 
 
 def update_session_file_name(session_id: str, file_name: str):
     """Persist the gcode file name on the active session row."""
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            "UPDATE sessions SET file_name = ? WHERE session_id = ?",
-            (file_name, session_id),
-        )
+    with transaction() as conn:
+        conn.execute("UPDATE sessions SET file_name = ? WHERE session_id = ?", (_as_text(file_name), session_id))
 
 
 def update_session_total_layers(session_id: str, total_layers: int):
-    with sqlite3.connect(DB_PATH) as conn:
+    with transaction() as conn:
         conn.execute(
             "UPDATE sessions SET total_layers = ? WHERE session_id = ?",
-            (total_layers, session_id),
+            (_as_int(total_layers), session_id),
         )
+
+
+def delete_session(session_id: str) -> None:
+    with transaction() as conn:
+        conn.execute("DELETE FROM slice_data WHERE session_id = ?", (session_id,))
+        conn.execute("DELETE FROM runtime_log WHERE session_id = ?", (session_id,))
+        conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+
+
+def list_sessions(device_id: str | None = None) -> list[dict]:
+    with connection() as conn:
+        if device_id:
+            rows = conn.execute(
+                "SELECT * FROM sessions WHERE device_id = ? ORDER BY started_at DESC", (device_id,)
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM sessions ORDER BY started_at DESC").fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_session_replay_rows(session_id: str) -> tuple[dict | None, list[dict], list[dict]]:
+    with connection() as conn:
+        session = conn.execute("SELECT device_id FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+        runtime = conn.execute(
+            "SELECT * FROM runtime_log WHERE session_id = ? ORDER BY recorded_at, id", (session_id,)
+        ).fetchall()
+        slices = conn.execute(
+            "SELECT * FROM slice_data WHERE session_id = ? ORDER BY slice_index, id", (session_id,)
+        ).fetchall()
+    return (dict(session) if session else None), [dict(r) for r in runtime], [dict(s) for s in slices]
 
 
 def insert_slice_data(session_id, slice_index, params_dict):
     now = datetime.now(timezone.utc).isoformat()
-    with sqlite3.connect(DB_PATH) as conn:
+    with transaction() as conn:
         conn.execute(
-            """
-            INSERT INTO slice_data (
-                session_id,
-                slice_index,
-                params_json,
-                recorded_at
-            )
-            VALUES (?, ?, ?, ?)
-            """,
-            (session_id, slice_index, json.dumps(params_dict), now),
+            "INSERT INTO slice_data (session_id, slice_index, params_json, recorded_at) VALUES (?, ?, ?, ?)",
+            (session_id, _as_int(slice_index), json.dumps(params_dict), now),
         )
+
+
+_RUNTIME_SQL = "INSERT INTO runtime_log (session_id, {cols}, recorded_at) VALUES (?, {marks}, ?)".format(
+    cols=", ".join(f'"{name}"' for name, _ in schema.RUNTIME_COLUMNS),
+    marks=", ".join("?" for _ in schema.RUNTIME_COLUMNS),
+)
+_RUNTIME_JSON_COLUMNS = frozenset({"xma", "xmr"})
 
 
 def insert_runtime_log(session_id, runtime_dict):
     now = datetime.now(timezone.utc).isoformat()
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            """
-            INSERT INTO runtime_log (
-                session_id,
-                current_layer,
-                execution_state,
-                laser_on,
-                gas_enabled,
-                laser_power,
-                laser_power_pct,
-                machine_connected,
-                connection_state,
-                powder_enabled,
-                shielding_enabled,
-                light_enabled,
-                feeder_last_purge,
-                elapsed_seconds,
-                estimated_seconds,
-                remaining_seconds,
-                feed_override_pct,
-                working_distance_mm,
-                spot_size_um,
-                melt_pool_high,
-                melt_pool_low,
-                closed_loop_control,
-                post_processor,
-                enable_gcode_arcs,
-                include_gcode_comments,
-                jog_speed_pct,
-                rotary_speed_pct,
-                jog_step_mm,
-                MAX_LASER_POWER,
-                progress_pct,
-                xma,
-                xmr,
-                time_remaining,
-                recorded_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                session_id,
-                runtime_dict.get("current_layer"),
-                runtime_dict.get("execution_state"),
-                runtime_dict.get("laser_on"),
-                runtime_dict.get("gas_enabled"),
-                runtime_dict.get("laser_power"),
-                runtime_dict.get("laser_power_pct"),
-                runtime_dict.get("machine_connected"),
-                runtime_dict.get("connection_state"),
-                runtime_dict.get("powder_enabled"),
-                runtime_dict.get("shielding_enabled"),
-                runtime_dict.get("light_enabled"),
-                runtime_dict.get("feeder_last_purge"),
-                runtime_dict.get("elapsed_seconds"),
-                runtime_dict.get("estimated_seconds"),
-                runtime_dict.get("remaining_seconds"),
-                runtime_dict.get("feed_override_pct"),
-                runtime_dict.get("working_distance_mm"),
-                runtime_dict.get("spot_size_um"),
-                runtime_dict.get("melt_pool_high"),
-                runtime_dict.get("melt_pool_low"),
-                runtime_dict.get("closed_loop_control"),
-                runtime_dict.get("post_processor"),
-                runtime_dict.get("enable_gcode_arcs"),
-                runtime_dict.get("include_gcode_comments"),
-                runtime_dict.get("jog_speed_pct"),
-                runtime_dict.get("rotary_speed_pct"),
-                runtime_dict.get("jog_step_mm"),
-                runtime_dict.get("MAX_LASER_POWER"),
-                runtime_dict.get("progress_pct"),
-                json.dumps(runtime_dict.get("xma")),
-                json.dumps(runtime_dict.get("xmr")),
-                runtime_dict.get("time_remaining"),
-                now,
-            ),
-        )
+    values = []
+    for name, type_ in schema.RUNTIME_COLUMNS:
+        value = runtime_dict.get(name)
+        values.append(json.dumps(value) if name in _RUNTIME_JSON_COLUMNS else _coerce(value, type_))
+    with transaction() as conn:
+        conn.execute(_RUNTIME_SQL, (session_id, *values, now))
 
 
 def get_sessions_by_device(device_id):
-    with get_conn() as conn:
+    with connection() as conn:
         rows = conn.execute(
             """
-            SELECT
-                session_id,
-                device_id,
-                file_name,
-                total_layers,
-                status,
-                started_at,
-                ended_at
+            SELECT session_id, device_id, file_name, total_layers, status, started_at, ended_at
             FROM sessions
             WHERE device_id = ?
             ORDER BY started_at DESC
@@ -526,16 +617,14 @@ def get_sessions_by_device(device_id):
 
 
 def get_session_by_id(session_id: str) -> dict:
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
-        ).fetchone()
-        return dict(row) if row else {}
+    with connection() as conn:
+        row = conn.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    return dict(row) if row else {}
 
 
 def get_running_sessions() -> list[dict]:
     """Return the most recent running session per device, for restoring state after restart."""
-    with get_conn() as conn:
+    with connection() as conn:
         rows = conn.execute(
             """
             SELECT s1.*
@@ -553,21 +642,11 @@ def get_running_sessions() -> list[dict]:
 
 
 def get_runtime_latest(session_id):
-    with get_conn() as conn:
+    with connection() as conn:
         row = conn.execute(
             """
-            SELECT
-                id,
-                session_id,
-                current_layer,
-                execution_state,
-                laser_on,
-                gas_enabled,
-                laser_power,
-                xma,
-                xmr,
-                time_remaining,
-                recorded_at
+            SELECT id, session_id, current_layer, execution_state, laser_on, gas_enabled,
+                   laser_power, xma, xmr, time_remaining, recorded_at
             FROM runtime_log
             WHERE session_id = ?
             ORDER BY recorded_at DESC, id DESC
@@ -578,11 +657,18 @@ def get_runtime_latest(session_id):
     return dict(row) if row is not None else None
 
 
+# ---------------------------------------------------------------------------
+# Remote Machine Control
+# ---------------------------------------------------------------------------
+
+_HISTORY_SQL = (
+    "INSERT INTO rmc_command_history (cmd_id, status, reason_code, message, recorded_at) VALUES (?, ?, ?, ?, ?)"
+)
+
+
 def create_rmc_command(command: dict) -> None:
-    conn = None
     now = datetime.now(timezone.utc).isoformat()
-    try:
-        conn = get_conn()
+    with transaction() as conn:
         conn.execute(
             """INSERT INTO rmc_commands
                (cmd_id, device_id, action, params_json, issued_by, issued_at, status, reason_code, updated_at)
@@ -591,41 +677,23 @@ def create_rmc_command(command: dict) -> None:
              json.dumps(command["params"], sort_keys=True), command["issued_by"],
              command["issued_at"], "sent", None, now),
         )
-        conn.execute(
-            "INSERT INTO rmc_command_history (cmd_id, status, reason_code, message, recorded_at) VALUES (?, ?, ?, ?, ?)",
-            (command["cmd_id"], "sent", None, "Command published", now),
-        )
-        conn.commit()
-    finally:
-        if conn is not None:
-            conn.close()
+        conn.execute(_HISTORY_SQL, (command["cmd_id"], "sent", None, "Command published", now))
 
 
 def update_rmc_command(cmd_id: str, status: str, reason_code: str | None = None, message: str | None = None) -> bool:
-    conn = None
     now = datetime.now(timezone.utc).isoformat()
-    try:
-        conn = get_conn()
+    with transaction() as conn:
         changed = conn.execute(
             "UPDATE rmc_commands SET status = ?, reason_code = ?, updated_at = ? WHERE cmd_id = ?",
             (status, reason_code, now, cmd_id),
         ).rowcount
         if changed:
-            conn.execute(
-                "INSERT INTO rmc_command_history (cmd_id, status, reason_code, message, recorded_at) VALUES (?, ?, ?, ?, ?)",
-                (cmd_id, status, reason_code, message, now),
-            )
-        conn.commit()
-        return bool(changed)
-    finally:
-        if conn is not None:
-            conn.close()
+            conn.execute(_HISTORY_SQL, (cmd_id, status, reason_code, message, now))
+    return bool(changed)
 
 
 def get_rmc_command(cmd_id: str) -> dict | None:
-    conn = None
-    try:
-        conn = get_conn()
+    with connection() as conn:
         row = conn.execute("SELECT * FROM rmc_commands WHERE cmd_id = ?", (cmd_id,)).fetchone()
         if row is None:
             return None
@@ -635,111 +703,69 @@ def get_rmc_command(cmd_id: str) -> dict | None:
             "SELECT status, reason_code, message, recorded_at FROM rmc_command_history WHERE cmd_id = ? ORDER BY id",
             (cmd_id,),
         ).fetchall()
-        result["history"] = [dict(item) for item in history]
-        return result
-    finally:
-        if conn is not None:
-            conn.close()
+    result["history"] = [dict(item) for item in history]
+    return result
 
 
 def list_rmc_commands(device_id: str, limit: int = 50) -> list[dict]:
-    conn = None
-    try:
-        conn = get_conn()
+    with connection() as conn:
         rows = conn.execute(
             "SELECT * FROM rmc_commands WHERE device_id = ? ORDER BY issued_at DESC LIMIT ?",
             (device_id, limit),
         ).fetchall()
-        return [{**dict(row), "params": json.loads(row["params_json"])} for row in rows]
-    finally:
-        if conn is not None:
-            conn.close()
+    return [{**dict(row), "params": json.loads(row["params_json"])} for row in rows]
 
 
 def mark_rmc_inflight_unknown() -> int:
-    conn = None
     now = datetime.now(timezone.utc).isoformat()
-    try:
-        conn = get_conn()
+    with transaction() as conn:
         rows = conn.execute(
             "SELECT cmd_id FROM rmc_commands WHERE status IN ('sent', 'received', 'accepted')"
         ).fetchall()
         for row in rows:
             cmd_id = row["cmd_id"]
-            conn.execute(
-                "UPDATE rmc_commands SET status = 'unknown', updated_at = ? WHERE cmd_id = ?", (now, cmd_id)
-            )
-            conn.execute(
-                "INSERT INTO rmc_command_history (cmd_id, status, reason_code, message, recorded_at) VALUES (?, ?, ?, ?, ?)",
-                (cmd_id, "unknown", None, "Server restarted while command was in flight", now),
-            )
-        conn.commit()
-        return len(rows)
-    finally:
-        if conn is not None:
-            conn.close()
+            conn.execute("UPDATE rmc_commands SET status = 'unknown', updated_at = ? WHERE cmd_id = ?", (now, cmd_id))
+            conn.execute(_HISTORY_SQL, (cmd_id, "unknown", None, "Server restarted while command was in flight", now))
+    return len(rows)
 
 
 def get_rmc_lock(device_id: str) -> dict | None:
-    conn = None
-    try:
-        conn = get_conn()
+    with connection() as conn:
         row = conn.execute("SELECT * FROM rmc_control_locks WHERE device_id = ?", (device_id,)).fetchone()
-        return dict(row) if row else None
-    finally:
-        if conn is not None:
-            conn.close()
+    return dict(row) if row else None
 
 
 def upsert_rmc_lock(device_id: str, issued_by: str, client_id: str, operator_name: str) -> None:
-    conn = None
     now = datetime.now(timezone.utc).isoformat()
-    try:
-        conn = get_conn()
+    with transaction() as conn:
         conn.execute(
-            """INSERT INTO rmc_control_locks (device_id, issued_by, client_id, operator_name, acquired_at, touched_at) VALUES (?, ?, ?, ?, ?, ?)
-               ON CONFLICT(device_id) DO UPDATE SET issued_by = excluded.issued_by, client_id = excluded.client_id, operator_name = excluded.operator_name, touched_at = excluded.touched_at""",
+            """INSERT INTO rmc_control_locks (device_id, issued_by, client_id, operator_name, acquired_at, touched_at)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(device_id) DO UPDATE SET issued_by = excluded.issued_by, client_id = excluded.client_id,
+                   operator_name = excluded.operator_name, touched_at = excluded.touched_at""",
             (device_id, issued_by, client_id, operator_name, now, now),
         )
-        conn.commit()
-    finally:
-        if conn is not None:
-            conn.close()
 
 
 def delete_rmc_lock(device_id: str) -> None:
-    conn = None
-    try:
-        conn = get_conn()
+    with transaction() as conn:
         conn.execute("DELETE FROM rmc_control_locks WHERE device_id = ?", (device_id,))
-        conn.commit()
-    finally:
-        if conn is not None:
-            conn.close()
 
 
 def delete_rmc_locks_for_owner(issued_by: str, client_id: str) -> None:
-    conn = None
-    try:
-        conn = get_conn()
+    with transaction() as conn:
         conn.execute(
             "DELETE FROM rmc_control_locks WHERE issued_by = ? AND client_id = ?",
             (issued_by, client_id),
         )
-        conn.commit()
-    finally:
-        if conn is not None:
-            conn.close()
 
 
 def add_rmc_lock_event(device_id: str, event: str, issued_by: str, operator_name: str) -> None:
-    conn = get_conn()
-    try:
-        conn.execute("INSERT INTO rmc_lock_events (device_id, event, issued_by, operator_name, recorded_at) VALUES (?, ?, ?, ?, ?)",
-                     (device_id, event, issued_by, operator_name, datetime.now(timezone.utc).isoformat()))
-        conn.commit()
-    finally:
-        conn.close()
+    with transaction() as conn:
+        conn.execute(
+            "INSERT INTO rmc_lock_events (device_id, event, issued_by, operator_name, recorded_at) VALUES (?, ?, ?, ?, ?)",
+            (device_id, event, issued_by, operator_name, datetime.now(timezone.utc).isoformat()),
+        )
 
 
 def create_rmc_server_file(
@@ -751,92 +777,118 @@ def create_rmc_server_file(
     uploaded_at: str,
     stored_name: str,
 ) -> dict:
-    conn = None
-    try:
-        conn = get_conn()
+    with transaction() as conn:
         conn.execute(
             """INSERT INTO rmc_server_files
                (file_id, display_name, size, sha256, uploaded_by, uploaded_at, stored_name)
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (file_id, display_name, size, sha256, uploaded_by, uploaded_at, stored_name),
         )
-        conn.commit()
-        return {
-            "file_id": file_id,
-            "display_name": display_name,
-            "size": size,
-            "sha256": sha256,
-            "uploaded_by": uploaded_by,
-            "uploaded_at": uploaded_at,
-            "stored_name": stored_name,
-        }
-    finally:
-        if conn is not None:
-            conn.close()
+    return {
+        "file_id": file_id,
+        "display_name": display_name,
+        "size": size,
+        "sha256": sha256,
+        "uploaded_by": uploaded_by,
+        "uploaded_at": uploaded_at,
+        "stored_name": stored_name,
+    }
 
 
 def get_rmc_server_file(file_id: str) -> dict | None:
-    conn = None
-    try:
-        conn = get_conn()
+    with connection() as conn:
         row = conn.execute("SELECT * FROM rmc_server_files WHERE file_id = ?", (file_id,)).fetchone()
-        return dict(row) if row else None
-    finally:
-        if conn is not None:
-            conn.close()
+    return dict(row) if row else None
 
 
 def get_rmc_server_file_by_sha256(sha256: str) -> dict | None:
-    conn = None
-    try:
-        conn = get_conn()
+    with connection() as conn:
         row = conn.execute("SELECT * FROM rmc_server_files WHERE sha256 = ?", (sha256,)).fetchone()
-        return dict(row) if row else None
-    finally:
-        if conn is not None:
-            conn.close()
+    return dict(row) if row else None
 
 
 def list_rmc_server_files() -> list[dict]:
-    conn = None
-    try:
-        conn = get_conn()
+    with connection() as conn:
         rows = conn.execute("SELECT * FROM rmc_server_files ORDER BY uploaded_at DESC").fetchall()
-        return [dict(row) for row in rows]
-    finally:
-        if conn is not None:
-            conn.close()
+    return [dict(row) for row in rows]
 
 
 def delete_rmc_server_file(file_id: str) -> bool:
-    conn = None
-    try:
-        conn = get_conn()
+    with transaction() as conn:
         cur = conn.execute("DELETE FROM rmc_server_files WHERE file_id = ?", (file_id,))
-        conn.commit()
         return bool(cur.rowcount)
-    finally:
-        if conn is not None:
-            conn.close()
 
 
 def is_rmc_file_in_flight(file_id: str) -> bool:
-    conn = None
-    try:
-        conn = get_conn()
+    with connection() as conn:
         rows = conn.execute(
             """SELECT params_json FROM rmc_commands
                WHERE action = 'load' AND status IN ('sent', 'received', 'accepted', 'progress')"""
         ).fetchall()
-        for row in rows:
-            try:
-                p = json.loads(row["params_json"])
-                if p.get("file_id") == file_id:
-                    return True
-            except Exception:
-                pass
-        return False
-    finally:
-        if conn is not None:
-            conn.close()
+    for row in rows:
+        try:
+            if json.loads(row["params_json"]).get("file_id") == file_id:
+                return True
+        except (TypeError, ValueError, AttributeError):
+            pass
+    return False
 
+
+# ---------------------------------------------------------------------------
+# Telemetry
+# ---------------------------------------------------------------------------
+
+_TELEMETRY_FIELDS = ("event_id", "timestamp", "category", "severity", "source", "session_id", "event_type")
+
+
+def _clean_text(value):
+    value = _as_text(value)
+    # PostgreSQL text cannot hold NUL characters.
+    return value.replace("\x00", "") if isinstance(value, str) else value
+
+
+def insert_telemetry_events(events: list[dict], device_id: str | None = None) -> tuple[int, int | None]:
+    """Insert telemetry events, ignoring duplicate ``event_id``s.
+
+    Returns ``(accepted, last_id)``.
+    """
+    rows = []
+    for ev in events:
+        payload = ev.get("payload")
+        if isinstance(payload, (dict, list)):
+            payload_str = json.dumps(payload)
+        elif payload is None:
+            payload_str = "{}"
+        else:
+            payload_str = str(payload)
+        rows.append([_clean_text(ev.get(field)) for field in _TELEMETRY_FIELDS] + [payload_str.replace("\x00", "")])
+
+    accepted = 0
+    if using_postgres():
+        sql = (
+            "INSERT INTO telemetry_events (event_id, timestamp, category, severity, source, session_id,"
+            " event_type, payload, device_id) VALUES (?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?)"
+            " ON CONFLICT (event_id) DO NOTHING"
+        )
+        for row, ev in zip(rows, events):
+            try:
+                json.loads(row[7])
+            except ValueError:
+                row[7] = json.dumps(row[7])  # keep non-JSON payloads as a JSON string
+            row.append(_as_text(device_id or ev.get("device_id")))
+    else:
+        # UFAMeasy's own telemetry file may lack a unique index on event_id.
+        sql = (
+            "INSERT OR IGNORE INTO telemetry_events (event_id, timestamp, category, severity, source,"
+            " session_id, event_type, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+    conn = get_telemetry_conn(readonly=False)
+    try:
+        for row in rows:
+            accepted += max(conn.execute(sql, tuple(row)).rowcount, 0)
+        conn.commit()
+        last = conn.execute("SELECT MAX(id) FROM telemetry_events").fetchone()
+        last_id = int(last[0]) if last and last[0] is not None else None
+    finally:
+        conn.close()
+    return accepted, last_id

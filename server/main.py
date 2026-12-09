@@ -522,7 +522,7 @@ def _websocket_origin_allowed(websocket: WebSocket) -> bool:
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    from server.mqtt_client import _active_sessions
+    from server.mqtt_client import active_sessions_snapshot
     from server.db import get_session_by_id
     import json, asyncio
     try:
@@ -548,7 +548,8 @@ async def websocket_endpoint(websocket: WebSocket):
         else:
             sessions_data = {}
             live_runtime = {}
-            active_items = list(_active_sessions.items())
+            active_sessions = active_sessions_snapshot()
+            active_items = list(active_sessions.items())
             # SQLite lookups run in the default executor (as other blocking routes
             # do); each call opens its own connection inside the worker thread.
             loop = asyncio.get_running_loop()
@@ -566,14 +567,14 @@ async def websocket_endpoint(websocket: WebSocket):
                 live_runtime[device_id] = state.get_parameters(device_id)
 
             all_known_devices = set(
-                list(_active_sessions.keys()) + list(state.parameters.keys()) + list(state.rmc_states.keys())
+                list(active_sessions.keys()) + list(state.parameters.keys()) + list(state.rmc_states.keys())
             )
             rmc_states = {did: state.get_rmc_state(did) for did in all_known_devices}
             rmc_files = {did: state.get_rmc_files(did) for did in all_known_devices}
 
             await websocket.send_text(json.dumps({
                 "type": "init",
-                "active_sessions": _active_sessions,
+                "active_sessions": active_sessions,
                 "sessions_data": sessions_data,
                 "live_runtime": live_runtime,
                 "rmc_states": rmc_states,
@@ -581,6 +582,7 @@ async def websocket_endpoint(websocket: WebSocket):
             }))
     except Exception:
         pass
+    await manager.activate(websocket)
     try:
         while True:
             await websocket.receive_text()

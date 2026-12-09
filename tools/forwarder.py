@@ -57,6 +57,11 @@ def parse_args() -> argparse.Namespace:
         help="API key for X-API-Key header",
     )
     parser.add_argument(
+        "--device-id",
+        default=os.environ.get("DEVICE_ID", os.environ.get("UFAMEASY_DEVICE_ID", "")),
+        help="Machine device id sent as X-Device-Id (tags telemetry per machine)",
+    )
+    parser.add_argument(
         "--state-file",
         default=os.environ.get("STATE_FILE", DEFAULT_STATE_FILE),
         help=f"Path to state JSON file (default: {DEFAULT_STATE_FILE})",
@@ -172,6 +177,8 @@ def main() -> int:
     state_file = Path(os.path.expanduser(args.state_file))
     ingest_url = f"{cloud_url}/api/ingest/events"
     headers = {"X-API-Key": api_key}
+    if args.device_id.strip():
+        headers["X-Device-Id"] = args.device_id.strip()
 
     last_id = load_last_id(state_file)
     logger.info("Starting forwarder (db=%s, state=%s, last_id=%d)", db_path, state_file, last_id)

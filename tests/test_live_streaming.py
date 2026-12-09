@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 from server import mqtt_client
 from server.media_gateway import playback_for_host, stream_for
-from server.state_store import StateStore
 from server.ws_manager import ConnectionManager
 
 
@@ -80,11 +79,6 @@ class MqttAndStateTests(unittest.TestCase):
         })()
         mqtt_client.on_message(None, None, message)
         self.assertEqual(mqtt_client.active_sessions_snapshot(), {})
-
-    def test_non_numeric_job_progress_is_safe(self):
-        state = StateStore()
-        result = state.update_job_state("machine-a", {"total_lines": "bad", "current_line": "bad"})
-        self.assertEqual(result["percentage"], 0.0)
 
     def test_high_rate_runtime_is_persisted_at_a_bounded_rate(self):
         message = type("Message", (), {

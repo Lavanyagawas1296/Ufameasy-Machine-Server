@@ -1,0 +1,133 @@
+"""PostgreSQL backend tests (run against TEST_DATABASE_URL; skipped when unset).
+
+The test database is wiped on every run — never point this at production.
+"""
+
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+TEST_URL = os.getenv("TEST_DATABASE_URL", "").strip()
+
+_TABLES = (
+    "telemetry_events, rmc_command_history, rmc_commands, rmc_control_locks, rmc_lock_events, "
+    "rmc_server_files, gcode_files, net_events, param_snapshots, slice_data, runtime_log, "
+    "sessions, devices, sites, companies"
+)
+
+
+@unittest.skipUnless(TEST_URL.startswith("postgresql"), "TEST_DATABASE_URL not configured")
+class PostgresBackendTests(unittest.TestCase):
+    def setUp(self):
+        self.env = patch.dict(os.environ, {"DATABASE_URL": TEST_URL, "UFAM_INGEST_KEY": "test-key"})
+        self.env.start()
+        from server import db
+
+        self.db = db
+        db.init_db()
+        with db.transaction() as conn:
+            conn.execute(f"TRUNCATE {_TABLES} RESTART IDENTITY CASCADE")
+
+    def tearDown(self):
+        self.env.stop()
+
+    def test_backend_is_postgres(self):
+        self.assertTrue(self.db.using_postgres())
+        with self.db.connection() as conn:
+            self.assertEqual(conn.execute("SELECT 1 AS one").fetchone()["one"], 1)
+
+    def test_sessions_runtime_and_replay(self):
+        db = self.db
+        db.create_session("s1", "machine-a", "part.nc", "10")  # device row is created for the FK
+        db.insert_slice_data("s1", "2", {"power": 400})
+        db.insert_runtime_log("s1", {"current_layer": "3", "laser_on": True, "MAX_LASER_POWER": 2000,
+                                     "laser_power": "bad", "xma": [1.5, 2]})
+        latest = db.get_runtime_latest("s1")
+        self.assertEqual((latest["current_layer"], latest["laser_on"], latest["laser_power"]), (3, 1, None))
+        self.assertEqual(json.loads(latest["xma"]), [1.5, 2])
+        session, runtime, slices = db.get_session_replay_rows("s1")
+        self.assertEqual(session["device_id"], "machine-a")
+        self.assertEqual(runtime[0]["MAX_LASER_POWER"], 2000.0)
+        self.assertEqual(slices[0]["slice_index"], 2)
+        self.assertEqual([s["session_id"] for s in db.get_running_sessions()], ["s1"])
+        db.close_session("s1", "completed")
+        self.assertEqual(db.get_running_sessions(), [])
+        db.delete_session("s1")
+        self.assertEqual(db.list_sessions(), [])
+
+    def test_rmc_commands_locks_and_files(self):
+        db = self.db
+        db.register_device("machine-a", "machine-a")
+        db.create_rmc_command({"cmd_id": "c1", "device_id": "machine-a", "action": "load",
+                               "params": {"file_id": "f1"}, "issued_by": "op", "issued_at": "2026-01-01"})
+        self.assertTrue(db.is_rmc_file_in_flight("f1"))
+        self.assertTrue(db.update_rmc_command("c1", "accepted"))
+        self.assertFalse(db.update_rmc_command("missing", "accepted"))
+        self.assertEqual(db.mark_rmc_inflight_unknown(), 1)
+        self.assertEqual([h["status"] for h in db.get_rmc_command("c1")["history"]], ["sent", "accepted", "unknown"])
+
+        db.upsert_rmc_lock("machine-a", "op", "client", "Operator")
+        db.upsert_rmc_lock("machine-a", "op2", "client", "Operator 2")
+        self.assertEqual(db.get_rmc_lock("machine-a")["issued_by"], "op2")
+        db.delete_rmc_locks_for_owner("op2", "client")
+        self.assertIsNone(db.get_rmc_lock("machine-a"))
+
+        db.create_rmc_server_file("f1", "a.nc", 3, "abc", "op", "2026-01-01", "f1.nc")
+        with self.assertRaises(db.IntegrityError):
+            db.create_rmc_server_file("f2", "a.nc", 3, "abc", "op", "2026-01-01", "f2.nc")
+        self.assertTrue(db.delete_rmc_server_file("f1"))
+
+    def test_tenancy_assignment(self):
+        db = self.db
+        company = db.ensure_company("PGP Glass")
+        self.assertEqual(db.ensure_company("PGP Glass"), company)
+        site = db.ensure_site(company, "Main Site")
+        db.assign_device("device_001", company, site)
+        device = db.list_devices()[0]
+        self.assertEqual((device["company_id"], device["site_id"]), (company, site))
+
+    def test_ingest_endpoint_dedupes_and_stores_jsonb(self):
+        from fastapi.testclient import TestClient
+        from fastapi import FastAPI
+        from server.ingest_routes import ingest_router, _RATE_BUCKETS
+
+        _RATE_BUCKETS.clear()
+        app = FastAPI()
+        app.include_router(ingest_router)
+        client = TestClient(app)
+        events = [
+            {"event_id": "e1", "timestamp": "2026-12-09T10:00:00", "event_type": "PrintJobEvent",
+             "severity": "INFO", "payload": {"status": "started", "session_id": "s1"}},
+            {"event_id": "e2", "event_type": "AlarmEvent", "payload": "not-json\x00"},
+        ]
+        headers = {"X-API-Key": "test-key", "X-Device-Id": "device_001"}
+        first = client.post("/api/ingest/events", json={"events": events}, headers=headers).json()
+        second = client.post("/api/ingest/events", json={"events": events}, headers=headers).json()
+        self.assertEqual((first["accepted"], first["duplicates"]), (2, 0))
+        self.assertEqual((second["accepted"], second["duplicates"]), (0, 2))
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT payload->>'status' AS status, device_id FROM telemetry_events WHERE event_id = ?", ("e1",)
+            ).fetchone()
+        self.assertEqual((row["status"], row["device_id"]), ("started", "device_001"))
+
+    def test_finished_jobs_and_logs_read_from_postgres(self):
+        from datetime import datetime, timedelta
+        from server import routes
+
+        self.db.insert_telemetry_events([
+            {"event_id": "a", "timestamp": "09/12/2026 10:00:00.000 AM", "event_type": "PrintJobEvent",
+             "payload": {"status": "started"}},
+            {"event_id": "b", "timestamp": "09/12/2026 11:00:00.000 AM", "event_type": "PrintJobEvent",
+             "payload": {"status": "completed"}},
+        ])
+        count = routes._count_finished_jobs(None, timedelta(days=1), now=datetime(2026, 12, 9, 12))
+        self.assertEqual(count, 1)
+        logs = routes._local_log_rows(10)
+        self.assertEqual([r["event_id"] for r in logs], ["b", "a"])
+        self.assertEqual(json.loads(logs[0]["payload"]), {"status": "completed"})
+
+
+if __name__ == "__main__":
+    unittest.main()

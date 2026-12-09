@@ -37,7 +37,6 @@ from server.media_gateway import (
     open_hls_upstream,
     playback_for_host,
     stream_for,
-    stream_provider,
     valid_hls_file,
 )
 from server import db
@@ -111,28 +110,36 @@ def _machine_hours_from_odometer() -> float | None:
         return None
 
 
-def _count_finished_jobs(db_path: Path, window: timedelta, *, now: datetime | None = None) -> int | None:
-    """Count start -> stopped/completed pairs whose end is inside *window*."""
-    if not db_path.is_file():
-        return None
+def _count_finished_jobs(db_path: Path | None, window: timedelta, *, now: datetime | None = None) -> int | None:
+    """Count start -> stopped/completed pairs whose end is inside *window*.
+
+    *db_path* None reads the server telemetry store (PostgreSQL or
+    UFAM_TELEMETRY_DB); a path reads that SQLite file directly.
+    """
+    sql = "SELECT id, timestamp, payload FROM telemetry_events WHERE event_type = ? ORDER BY id ASC"
     conn = None
     try:
-        conn = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=2)
-        rows = conn.execute(
-            """
-            SELECT id, timestamp, json_extract(payload, '$.status') AS status
-            FROM telemetry_events
-            WHERE event_type = ?
-              AND json_extract(payload, '$.status') IN (?, ?, ?)
-            ORDER BY id ASC
-            """,
-            (_PRINT_JOB_EVENT_TYPE, _JOB_START_STATUS, *_JOB_END_STATUSES),
-        ).fetchall()
-    except (sqlite3.DatabaseError, OSError):
+        if db_path is None:
+            conn = db.get_telemetry_conn(readonly=True)
+        else:
+            if not db_path.is_file():
+                return None
+            conn = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=2)
+        raw_rows = conn.execute(sql, (_PRINT_JOB_EVENT_TYPE,)).fetchall()
+    except (OSError, *db.DBError):
         return None
     finally:
         if conn is not None:
             conn.close()
+
+    rows = []
+    for _, timestamp, payload in raw_rows:
+        try:
+            status = json.loads(payload).get("status") if payload else None
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if status == _JOB_START_STATUS or status in _JOB_END_STATUSES:
+            rows.append((None, timestamp, status))
 
     cutoff = (now or datetime.now()) - window
     open_starts = 0
@@ -166,6 +173,12 @@ def _download_log_bytes(ip: str, port: int) -> bytes:
 
 
 def _local_telemetry_db_path() -> Path | None:
+    # On a VPS the telemetry DB is the one tools/forwarder.py fills through
+    # /api/ingest/events (UFAM_TELEMETRY_DB); on a machine PC it is UFAMeasy's own.
+    from server import customer_config
+
+    if customer_config.TELEMETRY_DB_PATH.is_file():
+        return customer_config.TELEMETRY_DB_PATH
     for filename in LOCAL_TELEMETRY_DB_NAMES:
         path = LOCAL_TELEMETRY_DIR / filename
         if path.is_file():
@@ -206,7 +219,22 @@ def _rows_to_csv_bytes(rows: list[dict]) -> bytes:
     return output.getvalue().encode("utf-8")
 
 
+def _postgres_log_rows(limit: int | None = None) -> list[dict]:
+    query = "SELECT * FROM telemetry_events ORDER BY id DESC"
+    params: tuple = ()
+    if limit is not None:
+        query += " LIMIT ?"
+        params = (limit,)
+    try:
+        with db.connection() as conn:
+            return [dict(row) for row in conn.execute(query, params).fetchall()]
+    except db.DBError as exc:
+        raise LogFetchError(503, f"Telemetry database unavailable: {exc}") from exc
+
+
 def _local_log_rows(limit: int | None = None) -> list[dict] | None:
+    if db.using_postgres():
+        return _postgres_log_rows(limit)
     db_path = _local_telemetry_db_path()
     return _read_telemetry_rows(db_path, limit) if db_path else None
 
@@ -266,6 +294,11 @@ def _telemetry_db_bytes_to_csv(db_bytes: bytes) -> bytes:
     return output.getvalue().encode("utf-8")
 
 
+# ---------------------------------------------------------------------------
+# FTP helpers (logs and recordings pulled from the machine PC).
+# Kept for reference only: no route calls them. The server reads logs from its
+# own telemetry DB. Remove this block after the exhibition.
+# ---------------------------------------------------------------------------
 def _fetch_telemetry_events_csv(ip: str, port: int) -> bytes:
     local_bytes = _local_log_csv_bytes()
     if local_bytes is not None:
@@ -582,7 +615,7 @@ def get_device_overview(device_id: str, window: str = Query(default="7d")):
     return {
         "device_id": device_id,
         "machine_hours": _machine_hours_from_odometer(),
-        "jobs_run": _count_finished_jobs(MACHINE_OVERVIEW_TELEMETRY_DB, interval),
+        "jobs_run": _count_finished_jobs(None if db.using_postgres() else MACHINE_OVERVIEW_TELEMETRY_DB, interval),
     }
 
 @router.get("/parameter/{name}", dependencies=[Depends(require_auth)])
@@ -848,16 +881,9 @@ def get_snapshots(device_id: str):
         return {"error": "invalid device_id"}
     return state.get_all_snapshots(device_id)
 
-DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
-DB_PATH = os.path.join(DATA_DIR, "params.db")
-
 @router.get("/devices", dependencies=[Depends(require_auth)])
 def get_devices():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    rows = conn.execute("SELECT * FROM devices").fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+    return db.list_devices()
 
 
 @router.get("/devices/{device_id}/sessions", dependencies=[Depends(require_auth)])
@@ -867,10 +893,7 @@ def get_device_sessions(device_id: str):
 
 @router.get("/api/media/devices/{device_id}/playback", dependencies=[Depends(require_auth)])
 def get_media_playback(device_id: str, request: Request):
-    """Return an opt-in MediaMTX playback endpoint for the selected machine."""
-    provider = stream_provider()
-    if provider != "webrtc":
-        return {"provider": "mjpeg", "enabled": False}
+    """Return the MediaMTX playback endpoint for the selected machine (WebRTC, or HLS over https)."""
     try:
         stream = playback_for_host(stream_for(device_id), request.url.hostname)
     except LookupError as exc:
@@ -906,8 +929,7 @@ def _is_https_request(request: Request) -> bool:
 def _is_known_media_device(device_id: str) -> bool:
     if device_id in configured_device_ids():
         return True
-    with sqlite3.connect(DB_PATH) as conn:
-        return conn.execute("SELECT 1 FROM devices WHERE device_id=?", (device_id,)).fetchone() is not None
+    return db.device_exists(device_id)
 
 
 @router.get("/api/media/devices/{device_id}/hls/{file:path}", dependencies=[Depends(require_auth)])
@@ -943,186 +965,58 @@ def get_session_runtime(session_id: str):
 def delete_session(session_id: str):
     if not session_id or session_id.strip() == "":
         return {"error": "invalid session_id"}
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("DELETE FROM slice_data WHERE session_id=?", (session_id,))
-        conn.execute("DELETE FROM runtime_log WHERE session_id=?", (session_id,))
-        conn.execute("DELETE FROM sessions WHERE session_id=?", (session_id,))
+    db.delete_session(session_id)
     return {"deleted": session_id}
 
-@router.get("/logs/fetch", dependencies=[Depends(require_auth)])
-async def fetch_logs(ip: str, port: int = 2121):
-    ip = ip.strip()
-    if not ip:
-        raise HTTPException(status_code=400, detail="ip is required")
-    if port < 1 or port > 65535:
-        raise HTTPException(status_code=400, detail="port must be between 1 and 65535")
+def _server_log_rows(limit: int | None = None) -> list[dict]:
+    rows = _local_log_rows(limit)
+    if rows is None:
+        raise LogFetchError(404, "No telemetry has reached the server yet. Check that tools/forwarder.py is running on the machine PC.")
+    return rows
 
+
+@router.get("/logs/fetch", dependencies=[Depends(require_auth)])
+async def fetch_logs():
     loop = asyncio.get_running_loop()
     try:
-        csv_bytes = await loop.run_in_executor(None, _fetch_telemetry_events_csv, ip, port)
+        rows = await loop.run_in_executor(None, _server_log_rows)
+        if not rows:
+            raise LogFetchError(404, "Telemetry log is empty")
     except LogFetchError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     return Response(
-        content=csv_bytes,
+        content=_rows_to_csv_bytes(rows),
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=ufameasy_logs_{ip}.csv"},
+        headers={"Content-Disposition": "attachment; filename=ufameasy_logs.csv"},
     )
 
 @router.get("/logs/view", dependencies=[Depends(require_auth)])
-async def view_logs(ip: str, limit: int = 1000):
-    ip = ip.strip()
-    if not ip:
-        raise HTTPException(status_code=400, detail="ip is required")
+async def view_logs(limit: int = 1000):
     limit = max(100, min(limit, 5000))
     loop = asyncio.get_running_loop()
     try:
-        rows = await loop.run_in_executor(None, _fetch_log_csv, ip)
-    except (LogFetchError, RecordingFetchError) as exc:
+        rows = await loop.run_in_executor(None, _server_log_rows, limit)
+    except LogFetchError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return {"logs": rows}
 
-@router.get("/camera/check", dependencies=[Depends(require_auth)])
-async def check_camera(ip: str, port: int = 8765, device_id: str | None = None):
-    ip = ip.strip()
-    if not ip:
-        raise HTTPException(status_code=400, detail="ip is required")
-    if port < 1 or port > 65535:
-        raise HTTPException(status_code=400, detail="port must be between 1 and 65535")
-    loop = asyncio.get_running_loop()
-
-    def _check() -> dict:
-        try:
-            with socket.create_connection((ip, port), timeout=3):
-                pass
-        except OSError:
-            return {"available": False, "ip": ip, "port": port, "error": "No live streaming from this device"}
-
-        reported_dev = None
-        try:
-            import urllib.request
-            req = urllib.request.Request(f"http://{ip}:{port}/status", headers={"User-Agent": "UFAMeasy-Server"})
-            # 0.5s is enough — TCP socket (3s above) already confirmed host is reachable
-            with urllib.request.urlopen(req, timeout=0.5) as res:
-                if res.status == 200:
-                    data = json.loads(res.read().decode("utf-8"))
-                    reported_dev = data.get("device_id")
-        except Exception:
-            pass
-
-        if not reported_dev:
-            # Machines report their own IP over MQTT; no hard-coded LAN IPs here.
-            reported_dev = db.get_device_by_ip(ip)
-        if not reported_dev and ip in ("127.0.0.1", "localhost"):
-            reported_dev = "device_001"
-
-        if device_id and reported_dev:
-            req_clean = device_id.strip().lower()
-            rep_clean = reported_dev.strip().lower()
-            if req_clean != rep_clean:
-                return {"available": False, "ip": ip, "port": port, "device_mismatch": True,
-                        "reported_device": reported_dev, "error": "No live streaming from this device"}
-
-        return {"available": True, "ip": ip, "port": port, "device_id": reported_dev or device_id}
-
-    return await loop.run_in_executor(None, _check)
-
-@router.get("/recordings", dependencies=[Depends(require_auth)])
-async def get_recordings(ip: str, device_id: str | None = None):
-    ip = ip.strip()
-    if not ip:
-        raise HTTPException(status_code=400, detail="ip is required")
-
-    loop = asyncio.get_running_loop()
-    try:
-        return await loop.run_in_executor(None, _list_recordings, ip, device_id)
-    except RecordingFetchError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-@router.get("/recordings/download", dependencies=[Depends(require_auth)])
-async def download_recording(ip: str, file: str, download: bool = False):
-    ip = ip.strip()
-    if not ip:
-        raise HTTPException(status_code=400, detail="ip is required")
-
-    try:
-        remote_path = _safe_recording_file_path(file)
-    except RecordingFetchError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    filename = _safe_download_filename(remote_path)
-    media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-    disposition = "attachment" if download else "inline"
-    local_path = _local_recording_path(remote_path)
-    if local_path.is_file():
-        return FileResponse(
-            local_path,
-            media_type=media_type,
-            headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
-        )
-
-    try:
-        _assert_recording_exists(ip, remote_path)
-    except RecordingFetchError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    return StreamingResponse(
-        _stream_recording(ip, remote_path),
-        media_type=media_type,
-        headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
-    )
-
-@router.delete("/recordings/{filename:path}", dependencies=[Depends(require_auth)])
-async def delete_recording(filename: str, ip: str):
-    ip = ip.strip()
-    if not ip:
-        raise HTTPException(status_code=400, detail="ip is required")
-    try:
-        remote_path = _safe_recording_file_path(filename)
-    except RecordingFetchError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    loop = asyncio.get_running_loop()
-    try:
-        await loop.run_in_executor(None, _delete_recording_ftp, ip, remote_path)
-    except RecordingFetchError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    return {"deleted": filename}
-
 @router.get("/sessions", dependencies=[Depends(require_auth)])
 def list_sessions(device_id: str | None = None):
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    if device_id and device_id.strip():
-        rows = conn.execute(
-            "SELECT * FROM sessions WHERE device_id=? ORDER BY started_at DESC",
-            (device_id.strip(),)
-        ).fetchall()
-    else:
-        rows = conn.execute("SELECT * FROM sessions ORDER BY started_at DESC").fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+    return db.list_sessions(device_id.strip() if device_id and device_id.strip() else None)
 
 @router.get("/sessions/{session_id}", dependencies=[Depends(require_auth)])
 def get_session(session_id: str):
     if not session_id or session_id.strip() == "":
         return {"error": "invalid session_id"}
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    row = conn.execute("SELECT * FROM sessions WHERE session_id=?", (session_id,)).fetchone()
-    conn.close()
-    return dict(row) if row else {"error": "not found"}
+    return db.get_session_by_id(session_id) or {"error": "not found"}
 
 @router.get("/sessions/{session_id}/replay", dependencies=[Depends(require_auth)])
 def get_session_replay(session_id: str):
     if not session_id or session_id.strip() == "":
         return {"error": "invalid session_id"}
     try:
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
-        session = conn.execute("SELECT device_id FROM sessions WHERE session_id=?", (session_id,)).fetchone()
-        runtime = conn.execute("SELECT * FROM runtime_log WHERE session_id=? ORDER BY recorded_at", (session_id,)).fetchall()
-        slices = conn.execute("SELECT * FROM slice_data WHERE session_id=? ORDER BY slice_index", (session_id,)).fetchall()
-        conn.close()
+        session, runtime, slices = db.get_session_replay_rows(session_id)
         device_id = session["device_id"] if session else None
 
         # Parse params_json from slices

@@ -14,3 +14,12 @@ tests/network_report/har/
 tests/network_report/raw/
 tests/network_report/screenshots/
 tests/network_report/sandbox/
+
+# Runtime output and local test databases (never commit)
+*.log
+*.u5d
+*.u5d-shm
+*.u5d-wal
+forwarder_state.json
+# Office lock files
+~$*

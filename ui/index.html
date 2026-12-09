@@ -2059,9 +2059,6 @@
       .side-footer .status-row span:last-child {
         display: none;
       }
-      #sideMachineIp, #sideIpManual {
-        display: none;
-      }
       .topbar {
         padding: 0 16px;
       }
@@ -2481,10 +2478,6 @@
         max-width: 130px;
       }
     }
-    .side-ip-manual { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 4px; font-size: 11px; }
-    .side-ip-manual[hidden] { display: none; }
-    .side-ip-manual-tag { padding: 1px 6px; border-radius: 4px; background: rgba(245, 158, 11, 0.15); color: #f59e0b; }
-    .side-ip-manual button { background: none; border: 1px solid currentColor; border-radius: 4px; color: inherit; font-size: 11px; padding: 0 6px; cursor: pointer; }
   </style>
 </head>
 <body>
@@ -2531,11 +2524,6 @@
       <div class="status-row">
         <span class="pulse-dot"></span>
         <span>Machine Online</span>
-      </div>
-      <div id="sideMachineIp">—</div>
-      <div id="sideIpManual" class="side-ip-manual" hidden>
-        <span class="side-ip-manual-tag">manual</span>
-        <button id="sideIpReset" type="button" title="Use the IP reported by the machine">reset</button>
       </div>
     </div>
   </aside>
@@ -2672,7 +2660,7 @@
               <svg width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
             </div>
             <div class="idle-title">No live process running</div>
-            <div class="idle-desc">Real-time machine monitoring camera feed (port 8765). Connect to visually monitor deposition or melt pool.</div>
+            <div class="idle-desc">Real-time machine camera feed (WebRTC). Connect to visually monitor deposition or melt pool.</div>
             <button class="action-btn primary" id="cameraLiveBtn" type="button">
               <svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
               <span>Watch Live Stream</span>
@@ -2682,7 +2670,6 @@
           <!-- Expanded Active Video Stream -->
           <div id="cameraExpanded" style="display:none;">
             <div class="camera-frame">
-              <img id="cameraFeed" alt="Live machine camera feed" style="display:none;">
               <iframe id="cameraWebRtc" title="Live machine camera stream" allow="autoplay; fullscreen" style="display:none;border:0;"></iframe>
               <div id="cameraPlaceholder" class="camera-placeholder">Connecting to live feed stream&hellip;</div>
               <button class="cam-overlay-btn" id="camOverlayFsBtn" type="button" title="Maximize Live Stream">
@@ -3139,35 +3126,13 @@
         <div class="page-header-text">
           <div class="eyebrow">Remote Connectivity</div>
           <h1>Machine Access</h1>
-          <p>Access camera stream, video recordings, and diagnostic logs via machine IP</p>
+          <p>Diagnostic logs uploaded from the selected machine</p>
         </div>
       </div>
 
       <div class="ip-row">
-        <label for="sharedIpInput" style="font-weight:600;font-size:13px;">Machine IP</label>
-        <input id="sharedIpInput" class="ip-input" type="text" placeholder="e.g. 192.168.0.104" autocomplete="off">
-        <button class="action-btn primary" id="maLiveStreamBtn" type="button">▶ Live Stream</button>
-        <button class="action-btn" id="maRecordingsBtn" type="button">🎬 View Recordings</button>
-        <button class="action-btn" id="maLogsBtn" type="button">📄 View Logs</button>
+        <button class="action-btn primary" id="maLogsBtn" type="button">📄 View Logs</button>
         <button class="action-btn" id="maDownloadBtn" type="button">⬇ Download Log CSV</button>
-      </div>
-
-      <!-- RECORDINGS SUB-SECTION -->
-      <div id="recordingsSection" class="panel-card" style="margin-bottom:16px;">
-        <div class="card-head">
-          <div class="card-title"><span>Video Recordings</span></div>
-          <span id="recordingsStatus" style="font-size:12px;color:var(--muted);">Click 'View Recordings' to fetch files.</span>
-        </div>
-        <div class="panel-body">
-          <div class="recordings-layout">
-            <div id="recordingsList" style="display:flex;flex-direction:column;gap:8px;max-height:480px;overflow-y:auto;">
-              <div style="color:var(--muted);font-size:12px;padding:12px 0;">No recordings loaded yet. Click 'View Recordings'.</div>
-            </div>
-            <div>
-              <video id="recordingsVideo" class="recordings-player" controls preload="metadata"></video>
-            </div>
-          </div>
-        </div>
       </div>
 
       <!-- SYSTEM LOGS SUB-SECTION -->
@@ -3297,91 +3262,6 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<!-- IP Prompt Modal (shown when Live Stream is clicked with no IP) -->
-<div id="ipPromptOverlay" style="
-  display:none;position:fixed;inset:0;z-index:9999;
-  background:rgba(0,5,15,0.75);backdrop-filter:blur(4px);
-  align-items:center;justify-content:center;
-">
-  <div id="ipPromptBox" style="
-    background:linear-gradient(145deg,#0b1e30,#061525);
-    border:1px solid var(--accent);border-radius:14px;
-    padding:32px 30px 26px;width:380px;max-width:92vw;
-    box-shadow:0 24px 64px rgba(0,0,0,0.6),0 0 0 1px rgba(37,185,240,0.15);
-    animation:ipModalIn .22s cubic-bezier(.22,1,.36,1);
-  ">
-    <style>
-      @keyframes ipModalIn {
-        from { opacity:0; transform:scale(.93) translateY(-10px); }
-        to   { opacity:1; transform:scale(1) translateY(0); }
-      }
-      #ipPromptBox .ipm-title {
-        font-size:17px;font-weight:700;color:#fff;
-        margin-bottom:6px;display:flex;align-items:center;gap:10px;
-      }
-      #ipPromptBox .ipm-sub {
-        font-size:12px;color:var(--muted);margin-bottom:22px;line-height:1.5;
-      }
-      #ipPromptBox .ipm-label {
-        font-size:11px;font-weight:600;color:var(--muted);
-        text-transform:uppercase;letter-spacing:.06em;margin-bottom:7px;
-        display:block;
-      }
-      #ipPromptInput {
-        width:100%;box-sizing:border-box;
-        background:#07192b;border:1.5px solid var(--border);
-        border-radius:8px;padding:10px 14px;
-        font-size:14px;font-family:var(--font-mono);color:#fff;
-        outline:none;transition:border-color .15s;
-        letter-spacing:.04em;
-      }
-      #ipPromptInput:focus { border-color:var(--accent); }
-      #ipPromptInput::placeholder { color:#3a5570; }
-      .ipm-hint {
-        font-size:11px;color:var(--muted);margin-top:7px;
-      }
-      .ipm-btns {
-        display:flex;gap:10px;margin-top:22px;
-      }
-      #ipPromptStart {
-        flex:1;padding:10px 0;
-        background:var(--accent);color:#000;
-        border:none;border-radius:8px;
-        font-size:13px;font-weight:700;cursor:pointer;
-        transition:opacity .15s;
-        display:flex;align-items:center;justify-content:center;gap:7px;
-      }
-      #ipPromptStart:hover { opacity:.87; }
-      #ipPromptCancel {
-        padding:10px 18px;
-        background:transparent;color:var(--muted);
-        border:1px solid var(--border);border-radius:8px;
-        font-size:13px;font-weight:600;cursor:pointer;
-        transition:border-color .15s,color .15s;
-      }
-      #ipPromptCancel:hover { border-color:#fff;color:#fff; }
-    </style>
-
-    <div class="ipm-title">
-      <svg width="18" height="18" fill="none" stroke="var(--accent)" stroke-width="2" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-      Enter Machine IP
-    </div>
-    <div class="ipm-sub">Provide the machine's IP address to start the live camera stream (port 8765).</div>
-
-    <label class="ipm-label" for="ipPromptInput">Machine IP Address</label>
-    <input id="ipPromptInput" type="text" placeholder="e.g. 192.168.0.104" autocomplete="off" spellcheck="false">
-    <div class="ipm-hint">This will be saved for the selected device.</div>
-
-    <div class="ipm-btns">
-      <button id="ipPromptStart" type="button">
-        <svg width="13" height="13" fill="currentColor" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-        Start Live Stream
-      </button>
-      <button id="ipPromptCancel" type="button">Cancel</button>
-    </div>
-  </div>
-</div>
-
 <!-- RMC Confirm Dialog Modal (multi-device safety) -->
 <div id="rmcConfirmModal" class="rmc-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="rmcConfirmTitle">
   <div class="rmc-modal-box" style="width:460px;">
@@ -3492,7 +3372,7 @@
   // slots indefinitely. Only idempotent GETs get a timeout; commands/locks
   // (POST/DELETE) and legitimately slow transfers are left untouched.
   const FETCH_TIMEOUT_MS = 10000;
-  const SLOW_GET_PATHS = ["/logs/", "/recordings", "/api/rmc/files", "/replay"];
+  const SLOW_GET_PATHS = ["/logs/", "/api/rmc/files", "/replay"];
   window.fetch = async (input, init = {}) => {
     const method = (init.method || "GET").toUpperCase();
     const url = typeof input === "string" ? input : input.url;
@@ -3623,11 +3503,6 @@
   const sessionList = document.getElementById("sessionList");
 
   // Machine Access DOM
-  const sharedIpInput = document.getElementById("sharedIpInput");
-  const recordingsSection = document.getElementById("recordingsSection");
-  const recordingsList = document.getElementById("recordingsList");
-  const recordingsStatus = document.getElementById("recordingsStatus");
-  const recordingsVideo = document.getElementById("recordingsVideo");
   const logsSection = document.getElementById("logsSection");
   const logsSearchInput = document.getElementById("logsSearchInput");
   const logsCategoryFilter = document.getElementById("logsCategoryFilter");
@@ -3649,7 +3524,6 @@
   });
 
   // Camera DOM
-  const cameraFeed = document.getElementById("cameraFeed");
   const cameraWebRtc = document.getElementById("cameraWebRtc");
   const cameraPlaceholder = document.getElementById("cameraPlaceholder");
   const cameraStatus = document.getElementById("cameraStatus");
@@ -3831,9 +3705,8 @@
   // State
   const rowsByKey = new Map();
   let socket = null, reconnectTimer = null, totalLayers = 0, liveRuntimeData = {};
-  let currentRecordingsIp = "", currentLogsIp = "", logsRows = [], logsColumns = [], logsCategoryColumn = "", logsSeverityColumn = "";
+  let logsRows = [], logsColumns = [], logsCategoryColumn = "", logsSeverityColumn = "";
   let toastTimer = null, devicesById = new Map(), currentMachineConnected = false;
-  let manualCameraIp = "", currentCameraIp = "";
   let latestPositionSets = { xma: null, xmr: null, xwa: null, xwr: null };
   let lastInitLiveRuntime = {}, lastInitSessionsData = {};
 
@@ -4513,85 +4386,6 @@
     }
   }
 
-  // Per-Device IP Management (Prevents device cross-talk)
-  // One-time cleanup of the old machine-IP cache (stale IPs showed in the sidebar).
-  // Only "ufameasy_machine_ip*" keys are removed; operator name / selected device stay.
-  const IP_OVERRIDE_PREFIX = "ufameasy_machine_ip_override_";
-  if (!localStorage.getItem("ufameasy_ip_cache_v2")) {
-    Object.keys(localStorage)
-      .filter(k => k.startsWith("ufameasy_machine_ip") && !k.startsWith(IP_OVERRIDE_PREFIX))
-      .forEach(k => localStorage.removeItem(k));
-    localStorage.setItem("ufameasy_ip_cache_v2", "1");
-  }
-
-  function getIpOverride(did) {
-    return did ? (localStorage.getItem(IP_OVERRIDE_PREFIX + did) || "").trim() : "";
-  }
-
-  // Automatic IP: (a) machine_ip from the devices API, (b) device_001 only: address-bar host.
-  function getAutoDeviceIp(did) {
-    const d = devicesById.get(did);
-    if (d && typeof d === 'object') {
-      const ip = d.machine_ip;
-      if (ip) return String(ip).trim();
-    }
-    if (did === "device_001") {
-      const host = window.location.hostname;
-      if (host && host !== "localhost" && host !== "127.0.0.1") return host;
-    }
-    return "";
-  }
-
-  function getDeviceIp(did) {
-    if (!did) did = deviceSelect.value;
-    if (!did) return "";
-    return getIpOverride(did) || getAutoDeviceIp(did);
-  }
-
-  // Manual edit: stored only as an explicit override; matching the auto IP clears it.
-  function setDeviceIp(did, ip) {
-    if (!did) did = deviceSelect.value;
-    if (!did || !ip) return;
-    ip = ip.trim();
-    if (ip === getAutoDeviceIp(did)) localStorage.removeItem(IP_OVERRIDE_PREFIX + did);
-    else localStorage.setItem(IP_OVERRIDE_PREFIX + did, ip);
-    renderSideMachineIp(did);
-  }
-
-  function renderSideMachineIp(did) {
-    const ip = getDeviceIp(did);
-    const sideIp = document.getElementById("sideMachineIp");
-    if (sideIp) sideIp.textContent = ip ? `${ip}:8000` : "—";
-    const manual = document.getElementById("sideIpManual");
-    if (manual) manual.hidden = !getIpOverride(did);
-  }
-
-  document.getElementById("sideIpReset")?.addEventListener("click", () => {
-    const did = deviceSelect.value;
-    if (!did) return;
-    localStorage.removeItem(IP_OVERRIDE_PREFIX + did);
-    if (sharedIpInput) sharedIpInput.value = getDeviceIp(did);
-    renderSideMachineIp(did);
-  });
-
-  function getSharedIp() {
-    const did = deviceSelect.value;
-    const v = sharedIpInput?.value?.trim();
-    if (v && did) {
-      setDeviceIp(did, v);
-      return v;
-    }
-    return getDeviceIp(did);
-  }
-
-  sharedIpInput?.addEventListener("change", () => {
-    const v = sharedIpInput.value.trim();
-    const did = deviceSelect.value;
-    if (v && did) {
-      setDeviceIp(did, v);
-    }
-  });
-
   // Load devices
   async function loadDevices() {
     try {
@@ -4671,22 +4465,9 @@
     if (emptyState) emptyState.classList.add("visible");
     if (tableWrap) tableWrap.classList.add("hidden");
 
-    // 4. Update IP for selected device
-    const devIp = getDeviceIp(selectedDid);
-    if (sharedIpInput) {
-      sharedIpInput.value = devIp;
-      sharedIpInput.placeholder = devIp ? "e.g. 192.168.0.104" : `Enter IP for ${selectedDid} (e.g. 192.168.1.100)`;
-    }
-    renderSideMachineIp(selectedDid);
-
+    // 4. Camera card text for the selected device
     const idleDesc = document.querySelector("#cameraCollapsed .idle-desc");
-    if (idleDesc) {
-      if (devIp) {
-        idleDesc.textContent = `Real-time machine monitoring camera feed for ${selectedDid}`;
-      } else {
-        idleDesc.textContent = `No camera IP configured for ${selectedDid}. Enter ${selectedDid}'s machine IP in Machine Access.`;
-      }
-    }
+    if (idleDesc) idleDesc.textContent = `Real-time machine camera feed for ${selectedDid}`;
 
     // 5. Fetch latest live parameters & positions for this device
     try {
@@ -4826,81 +4607,24 @@
   document.getElementById("cameraFullscreenBtn")?.addEventListener("click", toggleCameraFullscreen);
   document.getElementById("camOverlayFsBtn")?.addEventListener("click", toggleCameraFullscreen);
 
-  // Camera Handlers. MediaMTX WebRTC is opt-in; MJPEG remains the fallback.
-  async function checkCameraAvailable(ip, port = 8765, deviceId = null) {
-    try {
-      const didParam = deviceId ? `&device_id=${encodeURIComponent(deviceId)}` : '';
-      const res = await fetch(`/camera/check?ip=${encodeURIComponent(ip)}&port=${port}${didParam}`, { cache: "no-store" });
-      const data = await res.json();
-      return data;
-    } catch (e) {
-      return { available: false, error: e.message };
-    }
-  }
-
-  async function startCamera(ip) {
-    const currentDev = deviceSelect.value;
-    if (await startWebRtcCamera(currentDev)) return;
-    if (!ip) ip = getSharedIp();
-    if (!ip) {
-      // No IP configured — show the IP prompt modal instead of an error
-      showIpPromptModal(() => startCamera());
-      return;
-    }
-
-    activeCameraDevice = currentDev;
+  // Camera: MediaMTX WebRTC (HLS when the dashboard is opened over https).
+  function showCameraUnavailable(message) {
     cameraCollapsed.style.display = "none";
     cameraExpanded.style.display = "block";
+    cameraWebRtc.style.display = "none";
     cameraPlaceholder.style.display = "grid";
-    cameraPlaceholder.textContent = `Connecting to camera feed...`;
-    cameraStatus.textContent = `Connecting (${ip}:8765)`;
-
-    // Check device ownership and camera availability to prevent streaming wrong machine
-    const chk = await checkCameraAvailable(ip, 8765, currentDev);
-    if (!chk.available) {
-      cameraFeed.style.display = "none";
-      cameraPlaceholder.style.display = "grid";
-      cameraPlaceholder.innerHTML = `<div style="font-size:15px;font-weight:600;color:var(--text);">No live streaming from this device</div>`;
-      cameraStatus.textContent = "Offline";
-      showToast("No live streaming from this device", true);
-      return;
-    }
-
-    cameraLiveBadge.style.display = "inline-flex";
+    cameraPlaceholder.innerHTML = `<div style="font-size:15px;font-weight:600;color:var(--text);">${message}</div>`;
     cameraStopBtn.style.display = "inline-flex";
-    const fsBtn = document.getElementById("cameraFullscreenBtn");
-    if (fsBtn) fsBtn.style.display = "inline-flex";
+    cameraStatus.textContent = "Offline";
+    showToast(message, true);
+  }
 
-    // Try port 8765 first (default machine camera server)
-    const streamUrl = `http://${ip}:8765/video-feed`;
-
-    cameraFeed.onload = () => {
-      // If user switched devices while stream was connecting, drop it
-      if (activeCameraDevice && deviceSelect.value && activeCameraDevice !== deviceSelect.value) {
-        stopCamera();
-        return;
-      }
-      cameraPlaceholder.style.display = "none";
-      cameraFeed.style.display = "block";
-      cameraStatus.textContent = `Connected (${ip}:8765) • ${currentDev || 'Active'}`;
-      showToast(`Camera feed connected for ${currentDev || 'machine'}`);
-    };
-
-    cameraFeed.onerror = () => {
-      // Fallback: try port 8080 if 8765 fails
-      if (!cameraFeed.src.includes(":8080")) {
-        cameraPlaceholder.textContent = `Connecting...`;
-        cameraFeed.src = `http://${ip}:8080/video_feed`;
-        return;
-      }
-      cameraPlaceholder.style.display = "grid";
-      cameraPlaceholder.innerHTML = `<div style="font-size:15px;font-weight:600;color:var(--text);">No live streaming from this device</div>`;
-      cameraFeed.style.display = "none";
-      cameraStatus.textContent = "Offline";
-      showToast("No live streaming from this device", true);
-    };
-
-    cameraFeed.src = streamUrl;
+  async function startCamera() {
+    const currentDev = deviceSelect.value;
+    if (!currentDev) { showToast("Select a device first", true); return; }
+    if (!(await startWebRtcCamera(currentDev))) {
+      showCameraUnavailable("Live video is not available for this device");
+    }
   }
 
   async function startWebRtcCamera(deviceId) {
@@ -4914,7 +4638,7 @@
       return false;
     }
     if (!stream.enabled || stream.provider !== "webrtc" || !stream.webrtc_url) return false;
-    // MediaMTX not running (e.g. :8889 refused) -> use the MJPEG feed instead.
+    // MediaMTX itself is unreachable: report it instead of a blank player.
     const h = stream.health || {};
     if (h.online === false && /unavailable/i.test(h.detail || "")) return false;
 
@@ -4923,7 +4647,6 @@
     cameraExpanded.style.display = "block";
     cameraPlaceholder.style.display = "grid";
     cameraPlaceholder.textContent = "Connecting to secure WebRTC stream...";
-    cameraFeed.style.display = "none";
     cameraWebRtc.style.display = "block";
     cameraLiveBadge.style.display = "inline-flex";
     cameraStopBtn.style.display = "inline-flex";
@@ -4950,8 +4673,6 @@
       document.exitFullscreen().catch(() => {});
     }
 
-    cameraFeed.src = "";
-    cameraFeed.style.display = "none";
     cameraWebRtc.src = "";
     cameraWebRtc.style.display = "none";
     cameraExpanded.style.display = "none";
@@ -4967,173 +4688,16 @@
   cameraLiveBtn.addEventListener("click", () => startCamera());
   cameraStopBtn.addEventListener("click", stopCamera);
 
-  // ── IP Prompt Modal ────────────────────────────────────────────────────────
-  const ipPromptOverlay = document.getElementById('ipPromptOverlay');
-  const ipPromptInput   = document.getElementById('ipPromptInput');
-  const ipPromptStart   = document.getElementById('ipPromptStart');
-  const ipPromptCancel  = document.getElementById('ipPromptCancel');
-  let _ipPromptCallback = null;
-
-  function showIpPromptModal(onConfirm) {
-    _ipPromptCallback = onConfirm;
-    // Pre-fill with any previously saved IP
-    const saved = getDeviceIp(deviceSelect.value);
-    ipPromptInput.value = saved || '';
-    ipPromptOverlay.style.display = 'flex';
-    setTimeout(() => ipPromptInput.focus(), 80);
-  }
-
-  function closeIpPromptModal() {
-    ipPromptOverlay.style.display = 'none';
-    _ipPromptCallback = null;
-  }
-
-  function submitIpPrompt() {
-    const ip = ipPromptInput.value.trim();
-    if (!ip) {
-      ipPromptInput.style.borderColor = 'var(--red)';
-      ipPromptInput.focus();
-      setTimeout(() => { ipPromptInput.style.borderColor = ''; }, 1200);
-      return;
-    }
-    // Save the IP for the current device
-    const did = deviceSelect.value;
-    if (did) setDeviceIp(did, ip);
-    // Also update the Machine Access IP field if present
-    if (sharedIpInput) sharedIpInput.value = ip;
-    closeIpPromptModal();
-    if (_ipPromptCallback) _ipPromptCallback();
-  }
-
-  ipPromptStart?.addEventListener('click', submitIpPrompt);
-  ipPromptCancel?.addEventListener('click', closeIpPromptModal);
-  // Close on overlay background click
-  ipPromptOverlay?.addEventListener('click', (e) => {
-    if (e.target === ipPromptOverlay) closeIpPromptModal();
-  });
-  // Close on Escape
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && ipPromptOverlay?.style.display === 'flex') closeIpPromptModal();
-  });
-  // Submit on Enter
-  ipPromptInput?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') submitIpPrompt();
-  });
-  // ── End IP Prompt Modal ────────────────────────────────────────────────────
-
-  // Machine Access Controls: Live Stream, Recordings, Logs, Download
-  document.getElementById("maLiveStreamBtn")?.addEventListener("click", () => {
-    const ip = getSharedIp();
-    if (!ip) { showToast("Enter Machine IP", true); return; }
-    startCamera(ip);
-    switchTab("overview");
-  });
-
-  // RECORDINGS: View, Play, Download, Delete
-  async function viewRecordingsIp(ip) {
-    if (!ip) ip = getSharedIp();
-    if (!ip) { showToast("Enter machine IP address", true); return; }
-    currentRecordingsIp = ip;
-    const selectedDevice = deviceSelect.value;
-    const params = new URLSearchParams({ ip });
-    if (selectedDevice) params.set("device_id", selectedDevice);
-
-    recordingsStatus.textContent = "Loading recordings from machine...";
-    recordingsList.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:8px 0;">Connecting to machine FTP...</div>';
-    recordingsVideo.removeAttribute("src");
-    recordingsVideo.load();
-
-    try {
-      const res = await fetch(`/recordings?${params.toString()}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Unable to list recordings");
-      renderRecordings(data, ip);
-      logEvent("recordings_loaded", `${data.length} files`);
-    } catch (e) {
-      recordingsStatus.textContent = e.message || "Unable to load recordings.";
-      recordingsList.innerHTML = `<div style="color:var(--red);font-size:12px;padding:8px 0;">Error: ${recordingsStatus.textContent}</div>`;
-      showToast(recordingsStatus.textContent, true);
-    }
-  }
-
-  function renderRecordings(rows, ip) {
-    recordingsList.innerHTML = "";
-    if (!Array.isArray(rows) || !rows.length) {
-      recordingsStatus.textContent = "No recordings found.";
-      recordingsList.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:8px 0;">No recordings found on machine.</div>';
-      return;
-    }
-
-    recordingsStatus.textContent = `${rows.length} recording${rows.length === 1 ? "" : "s"} found.`;
-
-    rows.forEach(item => {
-      const card = document.createElement("div");
-      card.className = "recording-card";
-      const filePath = item.path || item.filename || "";
-
-      card.innerHTML = `
-        <div class="recording-title">${item.filename || filePath}</div>
-        <div class="recording-meta">
-          <span>${item.device_id || "device"}</span>
-          <span>${formatBytes(item.size)}</span>
-          <span>${formatRecordingDate(item.modified_at)}</span>
-        </div>
-        <div class="recording-actions">
-          <button class="action-btn primary" type="button" style="padding:4px 10px;font-size:11px;" data-action="play">▶ Play</button>
-          <a href="/recordings/download?ip=${encodeURIComponent(ip)}&file=${encodeURIComponent(filePath)}&download=true" download class="action-btn" style="padding:4px 10px;font-size:11px;">⬇ Download</a>
-          <button class="action-btn danger" type="button" style="padding:4px 10px;font-size:11px;" data-action="delete">✕ Delete</button>
-        </div>
-      `;
-
-      card.querySelector('[data-action="play"]').addEventListener("click", (e) => {
-        e.stopPropagation();
-        document.querySelectorAll(".recording-card").forEach(c => c.classList.remove("active"));
-        card.classList.add("active");
-        recordingsVideo.src = `/recordings/download?ip=${encodeURIComponent(ip)}&file=${encodeURIComponent(filePath)}&download=false`;
-        recordingsVideo.play().catch(() => {});
-        showToast(`Playing ${item.filename || filePath}`);
-      });
-
-      card.querySelector('[data-action="delete"]').addEventListener("click", async (e) => {
-        e.stopPropagation();
-        if (!confirm(`Delete recording "${item.filename || filePath}"?`)) return;
-        try {
-          const dRes = await fetch(`/recordings/${encodeRecordingPath(filePath)}?ip=${encodeURIComponent(ip)}`, { method: "DELETE" });
-          if (!dRes.ok) throw new Error("Delete failed");
-          card.remove();
-          showToast("Recording deleted");
-          logEvent("recording_deleted", filePath);
-        } catch (err) {
-          showToast(err.message || "Failed to delete", true);
-        }
-      });
-
-      card.addEventListener("click", () => {
-        card.querySelector('[data-action="play"]').click();
-      });
-
-      recordingsList.appendChild(card);
-    });
-  }
-
-  document.getElementById("maRecordingsBtn")?.addEventListener("click", () => {
-    const ip = getSharedIp();
-    viewRecordingsIp(ip);
-  });
-
   // LOGS: View, Filter, Refresh, Download CSV
-  async function viewLogsIp(ip) {
-    if (!ip) ip = getSharedIp();
-    if (!ip) { showToast("Enter machine IP address", true); return; }
-    currentLogsIp = ip;
-    logsStatus.textContent = "Loading logs from machine...";
+  async function viewLogs() {
+    logsStatus.textContent = "Loading logs...";
     logsTableHead.innerHTML = "";
     logsTableBody.innerHTML = "";
     logsTableWrap.style.display = "none";
     logsEmptyState.classList.remove("visible");
 
     try {
-      const res = await fetch(`/logs/view?ip=${encodeURIComponent(ip)}&limit=1000`);
+      const res = await fetch(`/logs/view?limit=1000`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Unable to load logs");
       renderLogs(data.logs || []);
@@ -5149,7 +4713,7 @@
   function renderLogs(rows) {
     logsRows = Array.isArray(rows) ? rows : [];
     if (!logsRows.length) {
-      logsStatus.textContent = "No log records found on machine.";
+      logsStatus.textContent = "No log records found.";
       logsEmptyState.classList.add("visible");
       logsTableWrap.style.display = "none";
       return;
@@ -5211,19 +4775,14 @@
   }
 
   logsSearchInput?.addEventListener("input", applyLogFilters);
-  logsRefreshBtn?.addEventListener("click", () => viewLogsIp(currentLogsIp || getSharedIp()));
+  logsRefreshBtn?.addEventListener("click", viewLogs);
 
-  document.getElementById("maLogsBtn")?.addEventListener("click", () => {
-    const ip = getSharedIp();
-    viewLogsIp(ip);
-  });
+  document.getElementById("maLogsBtn")?.addEventListener("click", viewLogs);
 
   document.getElementById("maDownloadBtn")?.addEventListener("click", () => {
-    const ip = getSharedIp();
-    if (!ip) { showToast("Enter machine IP first", true); return; }
-    showToast("Downloading log CSV from machine...");
-    window.location.href = `/logs/fetch?ip=${encodeURIComponent(ip)}`;
-    logEvent("download_logs_csv", ip);
+    showToast("Downloading log CSV...");
+    window.location.href = `/logs/fetch`;
+    logEvent("download_logs_csv", "server");
   });
 
   // ── Remote Machine Control (RMC Phase 5) ──────────────────────────────────

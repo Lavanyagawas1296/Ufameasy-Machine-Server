@@ -6,7 +6,6 @@ import copy
 import json
 import os
 import re
-import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -172,29 +171,19 @@ def _telemetry_path() -> Path:
     return Path(config.TELEMETRY_DB_PATH)
 
 
-def _open_telemetry() -> sqlite3.Connection:
-    path = _telemetry_path()
-    if not path.is_file():
-        raise CustomerDataError("telemetry unavailable")
-    # Read-only mode still sees the workbench's SQLite WAL.  Immutable mode
-    # does not, which leaves the dashboard stuck on an old checkpoint.
+def _open_telemetry():
+    """Telemetry store: PostgreSQL table, or the read-only SQLite file."""
     try:
-        db.ensure_telemetry_timestamp_index(path)
-    except OSError:
-        pass
-    try:
-        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
-        conn.row_factory = sqlite3.Row
-        return conn
-    except (sqlite3.Error, OSError) as exc:
+        return db.get_telemetry_conn(readonly=True)
+    except (OSError, *db.DBError) as exc:
         raise CustomerDataError("telemetry unavailable") from exc
 
 
-def _read_rows(sql: str, params: tuple[object, ...] = ()) -> list[sqlite3.Row]:
+def _read_rows(sql: str, params: tuple[object, ...] = ()) -> list[Any]:
     conn = _open_telemetry()
     try:
         return conn.execute(sql, params).fetchall()
-    except sqlite3.Error as exc:
+    except db.DBError as exc:
         raise CustomerDataError("telemetry unavailable") from exc
     finally:
         conn.close()
@@ -518,7 +507,7 @@ def _device_last_seen(device_id: str) -> datetime | None:
         persisted = parse_server_timestamp(row["last_seen"] if row else None)
         if persisted is not None:
             candidates.append(persisted)
-    except sqlite3.Error:
+    except db.DBError:
         pass
     finally:
         if conn is not None:
@@ -700,14 +689,14 @@ def _available_gcode_file(name: str) -> tuple[str, Path] | None:
             for candidate in names:
                 row = conn.execute(
                     """SELECT sha256, file_name FROM gcode_files
-                       WHERE file_name = ? COLLATE NOCASE
+                       WHERE lower(file_name) = lower(?)
                        ORDER BY last_seen DESC, sha256 DESC
                        LIMIT 1""",
                     (candidate,),
                 ).fetchone()
                 if row is not None:
                     break
-        except sqlite3.Error as exc:
+        except db.DBError as exc:
             raise CustomerDataError("file registry unavailable") from exc
         finally:
             conn.close()
@@ -731,7 +720,7 @@ def _available_gcode_file(name: str) -> tuple[str, Path] | None:
             from server.gcode_ingest import ingest_gcode_file
 
             ingest_gcode_file(source, clean_name, device_id=config.CUSTOMER_DEVICE_ID)
-        except (OSError, sqlite3.Error):
+        except (OSError, *db.DBError):
             pass
         result = registry_file()
         if result is not None:
@@ -745,14 +734,14 @@ def _available_gcode_file(name: str) -> tuple[str, Path] | None:
         for candidate in names:
             row = conn.execute(
                 """SELECT display_name, stored_name FROM rmc_server_files
-                   WHERE display_name = ? COLLATE NOCASE
+                   WHERE lower(display_name) = lower(?)
                    ORDER BY uploaded_at DESC
                    LIMIT 1""",
                 (candidate,),
             ).fetchone()
             if row is not None:
                 break
-    except sqlite3.Error as exc:
+    except db.DBError as exc:
         raise CustomerDataError("file registry unavailable") from exc
     finally:
         conn.close()
@@ -824,7 +813,7 @@ def customer_history(device_id: str, window: str, *, now: datetime | None = None
         conn = db.get_conn()
         try:
             rows = conn.execute(sessions_sql, tuple(params)).fetchall()
-        except sqlite3.Error as exc:
+        except db.DBError as exc:
             raise CustomerDataError("session history unavailable") from exc
         finally:
             conn.close()

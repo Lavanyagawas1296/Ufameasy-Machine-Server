@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 import hmac
-import json
 import os
-import sqlite3
 import time
 from collections import defaultdict, deque
 from threading import Lock
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from server import customer_config as config
-from server.db import ensure_telemetry_db
+from server import db
 
 ingest_router = APIRouter()
 
@@ -53,7 +51,7 @@ def _require_ingest_key(request: Request) -> None:
 
 @ingest_router.post("/api/ingest/events")
 async def ingest_events(body: IngestRequest, request: Request) -> dict[str, Any]:
-    """Ingest a batch of telemetry events into the server-side SQLite DB."""
+    """Ingest a batch of telemetry events into the server database."""
     _require_ingest_key(request)
     client_ip = request.client.host if request.client else "unknown"
     _check_rate_limit(client_ip)
@@ -62,46 +60,8 @@ async def ingest_events(body: IngestRequest, request: Request) -> dict[str, Any]
     if len(events) > _MAX_BATCH:
         raise HTTPException(status_code=413, detail=f"Batch exceeds max {_MAX_BATCH} events")
 
-    db_path = config.TELEMETRY_DB_PATH
-    ensure_telemetry_db(db_path)
-
-    rows = []
-    for ev in events:
-        payload = ev.get("payload")
-        if isinstance(payload, (dict, list)):
-            payload_str = json.dumps(payload)
-        elif payload is None:
-            payload_str = "{}"
-        else:
-            payload_str = str(payload)
-        rows.append((
-            ev.get("event_id"),
-            ev.get("timestamp"),
-            ev.get("category"),
-            ev.get("severity"),
-            ev.get("source"),
-            ev.get("session_id"),
-            ev.get("event_type"),
-            payload_str,
-        ))
-
-    conn = sqlite3.connect(str(db_path), timeout=5)
-    try:
-        before_changes = conn.total_changes
-        with conn:
-            conn.executemany(
-                """
-                INSERT OR IGNORE INTO telemetry_events (
-                    event_id, timestamp, category, severity, source, session_id, event_type, payload
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows,
-            )
-        accepted = conn.total_changes - before_changes
-        duplicates = len(rows) - accepted
-        last_row = conn.execute("SELECT MAX(id) FROM telemetry_events").fetchone()
-        last_id = int(last_row[0]) if last_row and last_row[0] is not None else None
-    finally:
-        conn.close()
+    device_id = (request.headers.get("X-Device-Id", "").strip() or None)
+    accepted, last_id = await run_in_threadpool(db.insert_telemetry_events, events, device_id)
+    duplicates = len(events) - accepted
 
     return {"accepted": accepted, "duplicates": duplicates, "last_id": last_id}

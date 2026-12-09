@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import secrets
 import shutil
-import sqlite3
 import tempfile
 import uuid
 
@@ -214,7 +213,7 @@ async def save_uploaded_file(file: UploadFile, uploader: str) -> dict:
                 uploaded_at=uploaded_at,
                 stored_name=stored_name,
             )
-        except sqlite3.IntegrityError:
+        except db.IntegrityError:
             target_path.unlink(missing_ok=True)
             existing = db.get_rmc_server_file_by_sha256(sha256)
             existing_id = existing["file_id"] if existing else file_id

@@ -37,12 +37,52 @@ from server.rmc_contract import ACK_SEGMENT, FILES_SEGMENT, STATE_SEGMENT
 
 mqtt_event_loop = None
 _active_sessions = {}
+# Paho callbacks run on the MQTT thread while API/WebSocket handlers read the
+# same map, so every mutation goes through these helpers.
+_sessions_lock = threading.Lock()
+# High-rate runtime topics are persisted at most once per interval per
+# session (the live dashboard still receives every message).
+RUNTIME_PERSIST_INTERVAL_S = float(os.getenv("RUNTIME_PERSIST_INTERVAL_S", "1.0"))
+_runtime_persist_lock = threading.Lock()
+_last_runtime_persisted: dict[str, float] = {}
 _last_rmc_state_at: dict[str, float] = {}
 _last_machine_ip: dict[str, str] = {}
 
 # Controller saves RMC downloads as "<12-hex>_<original>"; show the original name
 _FILE_PREFIX_RE = re.compile(r"^[0-9a-fA-F]{12}_")
 _FILE_NAME_KEYS = ("file_name", "current_file", "RT013")
+
+
+def _set_active_session(device_id, session_id):
+    with _sessions_lock:
+        _active_sessions[device_id] = session_id
+
+
+def _end_active_session(device_id, session_id):
+    """Forget *session_id*, unless a newer session already replaced it."""
+    with _sessions_lock:
+        current = _active_sessions.get(device_id)
+        if session_id is None or current is None or current == session_id:
+            _active_sessions.pop(device_id, None)
+    with _runtime_persist_lock:
+        _last_runtime_persisted.pop(session_id, None)
+
+
+def active_sessions_snapshot() -> dict:
+    with _sessions_lock:
+        return dict(_active_sessions)
+
+
+def _should_persist_runtime(session_id) -> bool:
+    if RUNTIME_PERSIST_INTERVAL_S <= 0:
+        return True
+    now = time.monotonic()
+    with _runtime_persist_lock:
+        last = _last_runtime_persisted.get(session_id)
+        if last is not None and now - last < RUNTIME_PERSIST_INTERVAL_S:
+            return False
+        _last_runtime_persisted[session_id] = now
+        return True
 
 
 def _clean_file_name(name):
@@ -108,6 +148,14 @@ def on_disconnect(client, userdata, disconnect_flags, reason_code, properties=No
 
 
 def on_message(client, userdata, msg):
+    """Paho callback: a malformed message must never kill the MQTT thread."""
+    try:
+        _handle_message(msg)
+    except Exception:
+        logger.exception("[MQTT] Dropped message on %s", getattr(msg, "topic", "?"))
+
+
+def _handle_message(msg):
     """
     Handle incoming MQTT messages and update machine state when applicable.
 
@@ -291,7 +339,7 @@ def on_message(client, userdata, msg):
                 create_session(session_id, device_id, file_name, total_layers)
             except Exception as exc:
                 print(f"[DB] session/start failed: {exc}")
-            _active_sessions[device_id] = session_id
+            _set_active_session(device_id, session_id)
 
             _broadcast({
                 "type": "session_start",
@@ -314,7 +362,7 @@ def on_message(client, userdata, msg):
                     print(f"[DB] session/end failed: {exc}")
             else:
                 print(f"[SESSION] session/end ignored for device_id={device_id}: no session_id")
-            _active_sessions.pop(device_id, None)
+            _end_active_session(device_id, session_id)
 
             _broadcast({
                 "type": "session_end",
@@ -344,12 +392,13 @@ def on_message(client, userdata, msg):
 
             # Runtime messages contain only fast-changing values.  Persist the
             # merged state so replay retains the machine/config values too.
-            runtime_record = state.get_parameters(device_id)
-            runtime_record["session_id"] = session_id
-            try:
-                insert_runtime_log(session_id, runtime_record)
-            except Exception as exc:
-                print(f"[DB] runtime failed: {exc}")
+            if session_id and _should_persist_runtime(session_id):
+                runtime_record = state.get_parameters(device_id)
+                runtime_record["session_id"] = session_id
+                try:
+                    insert_runtime_log(session_id, runtime_record)
+                except Exception as exc:
+                    print(f"[DB] runtime failed: {exc}")
 
             _broadcast({
                 "type": "runtime_update",
@@ -437,7 +486,7 @@ def on_message(client, userdata, msg):
                     create_session(auto_session_id, device_id, "unknown", 0)
                 except Exception as exc:
                     print(f"[DB] auto-session create failed: {exc}")
-                _active_sessions[device_id] = auto_session_id
+                _set_active_session(device_id, auto_session_id)
                 session_id = auto_session_id
                 _broadcast({
                     "type": "session_start",
@@ -492,7 +541,7 @@ def start_mqtt():
             did = row.get("device_id")
             sid = row.get("session_id")
             if did and sid and did not in _active_sessions:
-                _active_sessions[did] = sid
+                _set_active_session(did, sid)
                 print(f"[SESSION] Restored session {sid} for device {did}")
     except Exception as exc:
         print(f"[SESSION] Could not restore sessions from DB: {exc}")

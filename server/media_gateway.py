@@ -34,12 +34,15 @@ class MediaStream:
 
     @property
     def hls_url(self) -> str:
-        return self.webrtc_url.replace(":8889/", ":8888/", 1)
+        return self.webrtc_url.replace(f":{MEDIAMTX_WEBRTC_PORT}/", f":{MEDIAMTX_HLS_PORT}/", 1)
 
 
-def stream_provider() -> str:
-    """Return the enabled player. MJPEG remains the safe compatibility default."""
-    return os.getenv("UFAMEASY_STREAM_PROVIDER", "mjpeg").strip().lower()
+# MediaMTX location. Same box by default; in Docker set MEDIAMTX_HOST to the
+# MediaMTX container name (e.g. "mediamtx").
+MEDIAMTX_HOST = os.getenv("MEDIAMTX_HOST", "127.0.0.1").strip() or "127.0.0.1"
+MEDIAMTX_WEBRTC_PORT = int(os.getenv("MEDIAMTX_WEBRTC_PORT", "8889"))
+MEDIAMTX_HLS_PORT = int(os.getenv("MEDIAMTX_HLS_PORT", "8888"))
+MEDIAMTX_API_PORT = int(os.getenv("MEDIAMTX_API_PORT", "9997"))
 
 
 def _device_config() -> dict:
@@ -58,16 +61,15 @@ def stream_for(device_id: str) -> MediaStream:
         raise ValueError("Invalid device ID")
     entry = _device_config().get(device_id)
     if not isinstance(entry, dict):
-        # Normal UFAMeasy.exe operation starts the publisher and MediaMTX on
-        # this same edge PC.  Do not require a launcher-only environment JSON
-        # for that standard topology; dynamic paths safely isolate devices.
+        # Standard topology: one MediaMTX (MEDIAMTX_HOST) serves every device
+        # under machines/<device_id>/main, so no per-device JSON is needed.
         auto_config = os.getenv("UFAMEASY_MEDIA_AUTO_CONFIG", "1").strip().lower()
         if auto_config not in {"0", "false", "no"}:
             return MediaStream(
                 device_id=device_id,
                 path=f"machines/{device_id}/main",
-                playback_url="http://127.0.0.1:8889",
-                control_url="http://127.0.0.1:9997",
+                playback_url=f"http://{MEDIAMTX_HOST}:{MEDIAMTX_WEBRTC_PORT}",
+                control_url=f"http://{MEDIAMTX_HOST}:{MEDIAMTX_API_PORT}",
             )
         raise LookupError(f"No MediaMTX gateway is configured for '{device_id}'")
     playback_url = str(entry.get("playback_url") or "").rstrip("/")
@@ -87,7 +89,7 @@ def playback_for_host(stream: MediaStream, host: str | None) -> MediaStream:
     return MediaStream(
         stream.device_id,
         stream.path,
-        f"{configured.scheme or 'http'}://{host}:8889",
+        f"{configured.scheme or 'http'}://{host}:{MEDIAMTX_WEBRTC_PORT}",
         stream.control_url,
     )
 
@@ -103,8 +105,8 @@ def configured_device_ids() -> set[str]:
 # Public (https/tunnel) viewers cannot use WebRTC, so MediaMTX HLS output is
 # relayed through the authenticated app. The upstream host and path template
 # are fixed; only a validated device id and file name are substituted.
-HLS_UPSTREAM_HOST = "127.0.0.1"
-HLS_UPSTREAM_PORT = 8888
+HLS_UPSTREAM_HOST = MEDIAMTX_HOST
+HLS_UPSTREAM_PORT = MEDIAMTX_HLS_PORT
 _HLS_FILE = re.compile(r"^(?:[A-Za-z0-9_-]{1,64}(?:\.min)?\.(?:m3u8|mp4|m4s|ts|js))?$")
 _HLS_QUERY = {
     "_HLS_msn": re.compile(r"^\d{1,10}$"),

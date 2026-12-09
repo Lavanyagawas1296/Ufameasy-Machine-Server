@@ -14,11 +14,22 @@ class ConnectionManager:
         self._lock = asyncio.Lock()
 
     async def connect(self, ws: WebSocket):
+        """Accept and start buffering broadcasts; nothing is sent until activate()."""
         await ws.accept()
         queue = asyncio.Queue(maxsize=MAX_QUEUED)
         async with self._lock:
             self.active[ws] = queue
-            self._senders[ws] = asyncio.create_task(self._sender(ws, queue))
+
+    async def activate(self, ws: WebSocket):
+        """Start delivery once the client has its init snapshot.
+
+        Updates that arrived while init was being built stay queued and are
+        delivered after it, in order.
+        """
+        async with self._lock:
+            queue = self.active.get(ws)
+            if queue is not None and ws not in self._senders:
+                self._senders[ws] = asyncio.create_task(self._sender(ws, queue))
 
     async def disconnect(self, ws: WebSocket):
         async with self._lock:
