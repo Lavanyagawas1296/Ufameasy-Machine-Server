@@ -33,9 +33,11 @@ import psycopg
 
 from server import schema
 
-DB_PATH = Path(__file__).resolve().parent / "data" / "params.db"
-DATA_DIR = Path(__file__).resolve().parent / "data"
-RMC_FILES_DIR = Path(__file__).resolve().parent / "data" / "rmc_files"
+# Server-owned files (uploaded job files, G-code archive, SQLite fallback).
+# In a container, mount a volume here and set UFAM_DATA_DIR.
+DATA_DIR = Path(os.getenv("UFAM_DATA_DIR", "").strip() or Path(__file__).resolve().parent / "data")
+DB_PATH = DATA_DIR / "params.db"
+RMC_FILES_DIR = DATA_DIR / "rmc_files"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _telemetry_index_attempted: set[Path] = set()
 _telemetry_index_lock = Lock()

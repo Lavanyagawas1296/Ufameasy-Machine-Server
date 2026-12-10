@@ -85,6 +85,31 @@ def _should_persist_runtime(session_id) -> bool:
         return True
 
 
+def format_duration(seconds) -> str:
+    """Same format as UFAMeasy's job_estimator.format_duration (HH:MM:SS or MM:SS)."""
+    try:
+        total = max(0, int(round(float(seconds))))
+    except (TypeError, ValueError):
+        return "--:--"
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
+def _estimate_locally(gcode_path):
+    """Optional on-premise fallback: run UFAMeasy's estimator from a local checkout."""
+    workbench_path = os.getenv("UFAMEASY_WORKBENCH_PATH", "").strip()
+    if not workbench_path or not gcode_path:
+        return None
+    import sys
+
+    if workbench_path not in sys.path:
+        sys.path.insert(0, workbench_path)
+    from core.job_estimator import estimate_gcode_file
+
+    return estimate_gcode_file(gcode_path)
+
+
 def _clean_file_name(name):
     if isinstance(name, str):
         return _FILE_PREFIX_RE.sub("", name.strip())
@@ -280,21 +305,22 @@ def _handle_message(msg):
             data = json.loads(payload)
 
             def _run():
-                import sys
-
-                workbench_path = r"D:\UFAMeasy_Workspace\UFAMeasy\Mod\RadialInfillWorkbench"
-                if workbench_path not in sys.path:
-                    sys.path.insert(0, workbench_path)
-
-                from core.job_estimator import estimate_gcode_file, format_duration
-
+                # UFAMeasy sends the finished estimate ("estimate_result"). The
+                # server must not depend on UFAMeasy's code or files being on the
+                # same computer; only an on-premise install may opt in to
+                # re-estimating locally via UFAMEASY_WORKBENCH_PATH.
                 pre = data.get("estimate_result")
                 if pre and not pre.get("error"):
                     r = pre
                 else:
-                    r = estimate_gcode_file(data["merged_gcode_path"])
-                layer_count = 0
+                    r = _estimate_locally(data.get("merged_gcode_path"))
+                    if r is None:
+                        print(f"[ESTIMATE] No estimate_result from {device_id}; skipping")
+                        return
+                layer_count = int(r.get("layer_count") or 0) if isinstance(r, dict) else 0
                 try:
+                    if layer_count:
+                        raise FileNotFoundError  # already provided by UFAMeasy
                     with open(data["merged_gcode_path"], "r", encoding="utf-8", errors="ignore") as f:
                         for line in f:
                             if line.strip().upper().startswith("%LAYER_START"):
@@ -554,6 +580,9 @@ def start_mqtt():
     except ValueError:
         logger.warning("Invalid MQTT_PORT %r; falling back to 1883", os.getenv("MQTT_PORT"))
         port = 1883
+    username = os.getenv("MQTT_USERNAME", "").strip()
+    if username:
+        client.username_pw_set(username, os.getenv("MQTT_PASSWORD", ""))
     try:
         client.connect(host, port, 60)
     except Exception as exc:

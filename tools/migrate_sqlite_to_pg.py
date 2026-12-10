@@ -43,7 +43,9 @@ def _coerce_row(table, row: dict) -> dict:
         value = row[column.name]
         type_ = type(column.type)
         if column.name == "payload" and table is schema.telemetry_events:
-            value = _json_text(value)
+            # Pass the parsed object: the JSONB column type serialises it once.
+            # (Passing the JSON text would store a quoted JSON *string*.)
+            value = json.loads(_json_text(value))
         elif type_ is Integer:
             value = db._as_int(value)
         elif type_ is Float:
@@ -154,6 +156,16 @@ def migrate_telemetry(engine, telemetry_db: Path, device_id: str | None) -> None
         print(f"  {'telemetry_events':<22} new rows {_count(conn, table) - before:>8}")
 
 
+def repair_double_encoded_payloads(engine) -> int:
+    """Fix rows whose payload was stored as a JSON string holding JSON (older tool versions)."""
+    with engine.begin() as conn:
+        result = conn.execute(text(
+            "UPDATE telemetry_events SET payload = (payload #>> '{}')::jsonb "
+            "WHERE jsonb_typeof(payload) = 'string' AND (payload #>> '{}') IS JSON"
+        ))
+        return max(result.rowcount, 0)
+
+
 def main() -> int:
     from server import customer_config
 
@@ -181,6 +193,7 @@ def main() -> int:
         migrate_telemetry(engine, telemetry, args.device_id)
     else:
         print(f"Skipping telemetry: {telemetry} not found")
+    print(f"  repaired payloads: {repair_double_encoded_payloads(engine)}")
     print("Done.")
     return 0
 
