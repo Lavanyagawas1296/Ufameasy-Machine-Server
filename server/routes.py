@@ -11,7 +11,6 @@ import csv
 import ftplib
 import io
 import json
-import math
 import mimetypes
 import os
 import posixpath
@@ -107,6 +106,18 @@ def _parse_telemetry_timestamp(value: str) -> datetime | None:
     return None
 
 
+def _machine_hours(device_id: str) -> float | None:
+    """Hours reported by the machine itself (RMC state); the local odometer
+    file only exists when the server runs on the machine PC."""
+    reported = state.get_rmc_state(device_id).get("machine_hours")
+    try:
+        if reported is not None:
+            return float(reported)
+    except (TypeError, ValueError):
+        pass
+    return _machine_hours_from_odometer()
+
+
 def _machine_hours_from_odometer() -> float | None:
     """Use the same persisted source/formula as OdometerManager.get_metrics()."""
     try:
@@ -116,13 +127,21 @@ def _machine_hours_from_odometer() -> float | None:
         return None
 
 
-def _count_finished_jobs(db_path: Path | None, window: timedelta, *, now: datetime | None = None) -> int | None:
+def _count_finished_jobs(
+    db_path: Path | None, window: timedelta, *, now: datetime | None = None, device_id: str | None = None,
+) -> int | None:
     """Count start -> stopped/completed pairs whose end is inside *window*.
 
     *db_path* None reads the server telemetry store (PostgreSQL or
     UFAM_TELEMETRY_DB); a path reads that SQLite file directly.
     """
-    sql = "SELECT id, timestamp, payload FROM telemetry_events WHERE event_type = ? ORDER BY id ASC"
+    sql = "SELECT id, timestamp, payload FROM telemetry_events WHERE event_type = ?"
+    params: tuple = (_PRINT_JOB_EVENT_TYPE,)
+    # Only the PostgreSQL store records which machine sent each event.
+    if db_path is None and device_id and db.using_postgres():
+        sql += " AND device_id = ?"
+        params += (device_id,)
+    sql += " ORDER BY id ASC"
     conn = None
     try:
         if db_path is None:
@@ -131,7 +150,7 @@ def _count_finished_jobs(db_path: Path | None, window: timedelta, *, now: dateti
             if not db_path.is_file():
                 return None
             conn = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=2)
-        raw_rows = conn.execute(sql, (_PRINT_JOB_EVENT_TYPE,)).fetchall()
+        raw_rows = conn.execute(sql, params).fetchall()
     except (OSError, *db.DBError):
         return None
     finally:
@@ -620,8 +639,10 @@ def get_device_overview(device_id: str, window: str = Query(default="7d")):
         raise HTTPException(status_code=400, detail="window must be one of 24h, 7d, 30d")
     return {
         "device_id": device_id,
-        "machine_hours": _machine_hours_from_odometer(),
-        "jobs_run": _count_finished_jobs(None if db.using_postgres() else MACHINE_OVERVIEW_TELEMETRY_DB, interval),
+        "machine_hours": _machine_hours(device_id),
+        "jobs_run": _count_finished_jobs(
+            None if db.using_postgres() else MACHINE_OVERVIEW_TELEMETRY_DB, interval, device_id=device_id,
+        ),
     }
 
 @router.get("/parameter/{name}", dependencies=[Depends(_main_dashboard)])
@@ -674,212 +695,6 @@ def health():
     """
     return {"status": "ok"}
 
-
-_CLIENT_EVENT_KINDS = {"fetch_fail", "fetch_slow", "ws_drop", "rtt", "speed"}
-_NETWORK_HOURS = {1, 6, 24, 168}
-_RECENT_PROBLEM_KINDS = {"slow_request", "fetch_fail", "fetch_slow", "ws_drop", "state_gap", "mqtt_disconnect"}
-
-
-def _client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
-
-
-def _percentile(values: list[float], percentile: float) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    index = max(0, min(len(ordered) - 1, math.ceil(len(ordered) * percentile) - 1))
-    return ordered[index]
-
-
-def _network_summary(events: list[dict]) -> dict:
-    clients: dict[str, dict] = {}
-    devices: dict[str, dict] = {}
-    mqtt_disconnects = 0
-
-    def client_row(client_ip: str) -> dict:
-        return clients.setdefault(client_ip, {
-            "client_ip": client_ip, "latencies": [], "slow_count": 0,
-            "ws_drops": 0, "fetch_fail_count": 0, "rtts": [], "speeds": [],
-            "last_seen": None, "last_rtt": None,
-        })
-
-    def device_row(device_id: str) -> dict:
-        return devices.setdefault(device_id, {"device_id": device_id, "gaps": [], "mqtt_disconnect_count": 0})
-
-    for event in events:
-        client_ip = event.get("client_ip") or "unknown"
-        ts = event.get("ts")
-        if event["kind"] in {"request", "slow_request"}:
-            client = client_row(client_ip)
-            if event["kind"] == "request" and event.get("value") is not None:
-                client["latencies"].append(float(event["value"]))
-            if event["kind"] == "slow_request":
-                client["slow_count"] += 1
-        elif event["kind"] in {"ws_drop", "fetch_fail", "fetch_slow", "rtt", "speed"}:
-            client = client_row(client_ip)
-            if event["kind"] == "ws_drop":
-                client["ws_drops"] += 1
-            elif event["kind"] == "fetch_fail":
-                client["fetch_fail_count"] += 1
-            elif event["kind"] == "rtt":
-                if event.get("value") is not None:
-                    client["rtts"].append(float(event["value"]))
-                try:
-                    detail = json.loads(event.get("detail") or "{}")
-                except (TypeError, json.JSONDecodeError):
-                    detail = {}
-                if isinstance(detail, dict) and (client["last_rtt"] is None or (ts or "") > (client["last_rtt"].get("ts") or "")):
-                    client["last_rtt"] = {"ts": ts, **detail}
-            elif event["kind"] == "speed" and event.get("value") is not None:
-                client["speeds"].append(float(event["value"]))
-        else:
-            client = None
-        if client is not None and ts and (client["last_seen"] is None or ts > client["last_seen"]):
-            client["last_seen"] = ts
-        elif event["kind"] == "mqtt_disconnect":
-            mqtt_disconnects += 1
-            device_row(event.get("device_id") or "unknown")["mqtt_disconnect_count"] += 1
-        elif event["kind"] == "state_gap" and event.get("device_id") and event.get("value") is not None:
-            device_row(event["device_id"])["gaps"].append(float(event["value"]))
-
-    client_rows = []
-    for client in clients.values():
-        latencies = client.pop("latencies")
-        rtts = client.pop("rtts")
-        speeds = client.pop("speeds")
-        last_rtt = client.pop("last_rtt") or {}
-        client["request_count"] = len(latencies)
-        client["p50_latency_ms"] = None if not latencies else _percentile(latencies, 0.50) * 1000
-        client["p95_latency_ms"] = None if not latencies else _percentile(latencies, 0.95) * 1000
-        client["rtt_median_ms"] = _percentile(rtts, 0.50)
-        client["rtt_p95_ms"] = _percentile(rtts, 0.95)
-        client["rtt_max_ms"] = max(rtts) if rtts else None
-        client["jitter_ms"] = last_rtt.get("jitter")
-        client["loss_pct"] = last_rtt.get("loss_pct")
-        client["speed_latest_mbps"] = speeds[0] if speeds else None
-        client["speed_median_mbps"] = _percentile(speeds, 0.50)
-        if not last_rtt:
-            client["status"] = "no data"
-        elif (client["rtt_p95_ms"] or 0) > 300 or (client["loss_pct"] or 0) > 5 or client["ws_drops"] >= 3 or client["fetch_fail_count"] >= 3:
-            client["status"] = "bad"
-        elif (client["rtt_p95_ms"] or 0) > 100 or (client["loss_pct"] or 0) > 1 or client["slow_count"] >= 3:
-            client["status"] = "warn"
-        else:
-            client["status"] = "ok"
-        client_rows.append(client)
-    device_rows = []
-    for device in devices.values():
-        gaps = device.pop("gaps")
-        device["max_gap_s"] = max(gaps) if gaps else None
-        device["p95_gap_s"] = _percentile(gaps, 0.95)
-        device_rows.append(device)
-    return {
-        "clients": sorted(client_rows, key=lambda item: item["client_ip"]),
-        "mqtt_disconnect_count": mqtt_disconnects,
-        "state_gaps": sorted(device_rows, key=lambda item: item["device_id"]),
-        "last_events": [event for event in events if event["kind"] in _RECENT_PROBLEM_KINDS][:20],
-    }
-
-
-def _diagnostic_events_since(hours: int) -> list[dict]:
-    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-    return db.query_net_events(since)
-
-
-def _insert_client_network_events(validated: list[tuple], client_ip: str, client_id: str | None) -> None:
-    for kind, value, detail, ts in validated:
-        db.insert_net_event(
-            kind, client_ip=client_ip, client_id=client_id,
-            value=value, detail=detail, ts=ts,
-        )
-
-
-@router.get("/api/diagnostics/network", dependencies=[Depends(_main_dashboard)])
-def network_diagnostics(
-    hours: int = Query(default=1),
-    principal: Principal = Depends(_rmc_principal),
-):
-    require_role(principal, "operator", "admin")
-    if hours not in _NETWORK_HOURS:
-        raise HTTPException(status_code=400, detail="hours must be one of 1, 6, 24, 168")
-    return _network_summary(_diagnostic_events_since(hours))
-
-
-@router.get("/api/diagnostics/network.csv", dependencies=[Depends(_main_dashboard)])
-def network_diagnostics_csv(
-    hours: int = Query(default=1),
-    principal: Principal = Depends(_rmc_principal),
-):
-    require_role(principal, "operator", "admin")
-    if hours not in _NETWORK_HOURS:
-        raise HTTPException(status_code=400, detail="hours must be one of 1, 6, 24, 168")
-    buffer = io.StringIO()
-    fields = ("id", "ts", "kind", "device_id", "client_ip", "client_id", "value", "detail")
-    writer = csv.DictWriter(buffer, fieldnames=fields)
-    writer.writeheader()
-    writer.writerows(_diagnostic_events_since(hours))
-    return Response(
-        content=buffer.getvalue(),
-        media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="network-diagnostics.csv"'},
-    )
-
-
-@router.post("/api/diagnostics/client-events", dependencies=[Depends(_main_dashboard)])
-async def save_client_network_events(
-    request: Request,
-    events: list = Body(...),
-    client_id: str | None = Header(default=None, alias="X-Client-Id"),
-    principal: Principal = Depends(_rmc_principal),
-):
-    require_role(principal, "operator", "admin")
-    if len(events) > 50:
-        raise HTTPException(status_code=400, detail="At most 50 events are allowed")
-    validated = []
-    for event in events:
-        if not isinstance(event, dict) or event.get("kind") not in _CLIENT_EVENT_KINDS:
-            raise HTTPException(status_code=400, detail="Invalid client event kind")
-        detail = event.get("detail")
-        if detail is not None and (not isinstance(detail, str) or len(detail) > 500):
-            raise HTTPException(status_code=400, detail="Invalid event detail")
-        value = event.get("value")
-        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)):
-            raise HTTPException(status_code=400, detail="Invalid event value")
-        if event["kind"] == "rtt":
-            try:
-                rtt_detail = json.loads(detail or "")
-            except (TypeError, json.JSONDecodeError) as exc:
-                raise HTTPException(status_code=400, detail="Invalid rtt detail") from exc
-            if not isinstance(rtt_detail, dict) or set(rtt_detail) != {"min", "max", "jitter", "loss_pct", "n"}:
-                raise HTTPException(status_code=400, detail="Invalid rtt detail")
-            if not isinstance(rtt_detail["n"], int) or isinstance(rtt_detail["n"], bool) or not 0 <= rtt_detail["n"] <= 20:
-                raise HTTPException(status_code=400, detail="Invalid rtt sample count")
-            for name in ("min", "max", "jitter"):
-                number = rtt_detail[name]
-                if number is not None and (isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number) or not 0 <= number <= 30000):
-                    raise HTTPException(status_code=400, detail="Invalid rtt detail")
-            loss_pct = rtt_detail["loss_pct"]
-            if isinstance(loss_pct, bool) or not isinstance(loss_pct, (int, float)) or not math.isfinite(loss_pct) or not 0 <= loss_pct <= 100:
-                raise HTTPException(status_code=400, detail="Invalid rtt loss")
-            if value is not None and not 0 <= value <= 30000:
-                raise HTTPException(status_code=400, detail="Invalid rtt value")
-            if rtt_detail["n"] and value is None:
-                raise HTTPException(status_code=400, detail="Missing rtt value")
-        elif event["kind"] == "speed" and (value is None or not 0 <= value <= 100000):
-            raise HTTPException(status_code=400, detail="Invalid speed value")
-        ts = event.get("ts")
-        if ts is not None:
-            if not isinstance(ts, str) or len(ts) > 64:
-                raise HTTPException(status_code=400, detail="Invalid event timestamp")
-            try:
-                datetime.fromisoformat(ts.replace("Z", "+00:00"))
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail="Invalid event timestamp") from exc
-        validated.append((event["kind"], float(value) if value is not None else None, detail, ts))
-    client_ip = _client_ip(request)
-    asyncio.create_task(asyncio.to_thread(_insert_client_network_events, validated, client_ip, client_id))
-    return {"accepted": len(validated)}
 
 @router.get("/snapshots", dependencies=[Depends(_main_dashboard)])
 def get_snapshots(device_id: str):
@@ -1016,6 +831,18 @@ def get_session(session_id: str):
     if not session_id or session_id.strip() == "":
         return {"error": "invalid session_id"}
     return db.get_session_by_id(session_id) or {"error": "not found"}
+
+@router.get("/sessions/{session_id}/gcode-params", dependencies=[Depends(_main_dashboard)])
+def get_session_gcode_params(session_id: str):
+    """Job settings from the G-code header; ``sections`` is empty when the file had none."""
+    session = db.get_session_by_id(session_id.strip())
+    if not session:
+        raise HTTPException(status_code=404, detail="session not found")
+    try:
+        sections = json.loads(session.get("gcode_params") or "[]")
+    except (TypeError, ValueError):
+        sections = []
+    return {"session_id": session_id, "file_name": session.get("file_name"), "sections": sections}
 
 @router.get("/sessions/{session_id}/replay", dependencies=[Depends(_main_dashboard)])
 def get_session_replay(session_id: str):

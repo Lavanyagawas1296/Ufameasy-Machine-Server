@@ -318,6 +318,7 @@ def _init_sqlite() -> None:
         # Columns added after the first releases (older params.db files).
         legacy_columns = {
             "devices": (("machine_ip", "TEXT"), ("company_id", "INTEGER"), ("site_id", "INTEGER")),
+            "sessions": (("gcode_params", "TEXT"),),
             "rmc_control_locks": (
                 ("client_id", "TEXT NOT NULL DEFAULT ''"),
                 ("operator_name", "TEXT NOT NULL DEFAULT ''"),
@@ -340,12 +341,6 @@ def init_db() -> None:
     else:
         Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
         _init_sqlite()
-    # Network diagnostics are short-lived; machine telemetry is kept forever.
-    with transaction() as conn:
-        conn.execute(
-            "DELETE FROM net_events WHERE ts < ?",
-            ((datetime.now(timezone.utc) - timedelta(days=14)).isoformat(),),
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -391,40 +386,6 @@ def _coerce(value, type_):
 
 
 # ---------------------------------------------------------------------------
-# Network diagnostics
-# ---------------------------------------------------------------------------
-
-def insert_net_event(
-    kind: str,
-    device_id: str | None = None,
-    client_ip: str | None = None,
-    client_id: str | None = None,
-    value: float | None = None,
-    detail: str | None = None,
-    ts: str | None = None,
-) -> None:
-    """Store one network diagnostic event without retaining a DB connection."""
-    with transaction() as conn:
-        conn.execute(
-            """INSERT INTO net_events (ts, kind, device_id, client_ip, client_id, value, detail)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (ts or datetime.now(timezone.utc).isoformat(), kind, device_id, client_ip,
-             client_id, _as_float(value), detail),
-        )
-
-
-def query_net_events(since: str, limit: int | None = None) -> list[dict]:
-    """Return diagnostic events newer than *since*, newest first."""
-    sql = "SELECT * FROM net_events WHERE ts >= ? ORDER BY ts DESC, id DESC"
-    params: tuple = (since,)
-    if limit is not None:
-        sql += " LIMIT ?"
-        params += (limit,)
-    with connection() as conn:
-        return [dict(row) for row in conn.execute(sql, params).fetchall()]
-
-
-# ---------------------------------------------------------------------------
 # Devices and tenancy
 # ---------------------------------------------------------------------------
 
@@ -436,9 +397,9 @@ def register_device(device_id, name):
             INSERT INTO devices (device_id, name, last_seen)
             VALUES (?, ?, ?)
             ON CONFLICT(device_id) DO UPDATE SET
-                name = excluded.name,
                 last_seen = excluded.last_seen
             """,
+            # The name is set once; later updates must not undo set-device-name.
             (device_id, name, now),
         )
 
@@ -516,6 +477,13 @@ def create_session(session_id, device_id, file_name, total_layers):
     now = datetime.now(timezone.utc).isoformat()
     with transaction() as conn:
         _ensure_device_row(conn, device_id)
+        # A machine runs one job at a time: earlier "running" rows never got an
+        # end message (crash, power loss), so mark them interrupted.
+        conn.execute(
+            "UPDATE sessions SET status = 'interrupted', ended_at = ? "
+            "WHERE device_id = ? AND status = 'running' AND session_id <> ?",
+            (now, device_id, session_id),
+        )
         conn.execute(
             """
             INSERT INTO sessions (session_id, device_id, file_name, total_layers, status, started_at, ended_at)
@@ -538,6 +506,15 @@ def update_session_file_name(session_id: str, file_name: str):
     """Persist the gcode file name on the active session row."""
     with transaction() as conn:
         conn.execute("UPDATE sessions SET file_name = ? WHERE session_id = ?", (_as_text(file_name), session_id))
+
+
+def update_session_gcode_params(session_id: str, sections: list) -> None:
+    """Store the job settings parsed from the G-code header on the session."""
+    with transaction() as conn:
+        conn.execute(
+            "UPDATE sessions SET gcode_params = ? WHERE session_id = ?",
+            (json.dumps(sections), session_id),
+        )
 
 
 def update_session_total_layers(session_id: str, total_layers: int):

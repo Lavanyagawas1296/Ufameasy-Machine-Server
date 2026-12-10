@@ -60,6 +60,18 @@ def _cmd_list_devices(_args) -> int:
     return 0
 
 
+def _cmd_set_device_name(args) -> int:
+    from server import db
+
+    if not db.device_exists(args.device):
+        print(f"Unknown device: {args.device}")
+        return 1
+    with db.transaction() as conn:
+        conn.execute("UPDATE devices SET name = ? WHERE device_id = ?", (args.name.strip(), args.device))
+    print(f"{args.device} is now shown as \"{args.name.strip()}\"")
+    return 0
+
+
 def _ask_password() -> str:
     from server import security
 
@@ -153,6 +165,10 @@ def main(argv: list[str] | None = None) -> int:
     seed.add_argument("--device", action="append", help="device id (repeatable)")
     seed.set_defaults(func=_cmd_seed_tenant)
     sub.add_parser("list-devices").set_defaults(func=_cmd_list_devices)
+    rename = sub.add_parser("set-device-name", help="friendly name shown in the device dropdown")
+    rename.add_argument("--device", required=True)
+    rename.add_argument("--name", required=True)
+    rename.set_defaults(func=_cmd_set_device_name)
     create = sub.add_parser("create-user")
     create.add_argument("--username", required=True)
     create.add_argument("--role", required=True,

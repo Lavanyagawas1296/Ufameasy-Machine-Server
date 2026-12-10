@@ -28,7 +28,6 @@ from server.db import (
     update_session_file_name,
     update_session_total_layers,
     get_running_sessions,
-    insert_net_event,
 )
 from server.state_store import state
 from server.ws_manager import manager
@@ -45,7 +44,6 @@ _sessions_lock = threading.Lock()
 RUNTIME_PERSIST_INTERVAL_S = float(os.getenv("RUNTIME_PERSIST_INTERVAL_S", "1.0"))
 _runtime_persist_lock = threading.Lock()
 _last_runtime_persisted: dict[str, float] = {}
-_last_rmc_state_at: dict[str, float] = {}
 _last_machine_ip: dict[str, str] = {}
 
 # Controller saves RMC downloads as "<12-hex>_<original>"; show the original name
@@ -161,7 +159,6 @@ def on_connect(client, userdata, flags, reason_code, properties=None):
         Prints connection status and registers a wildcard topic subscription.
     """
     print("Connected to MQTT broker")
-    insert_net_event("mqtt_connect", detail=f"rc={reason_code}")
     # One wildcard subscription keeps routing centralized in on_message.
     # client.subscribe("ufameasy/#")
     client.subscribe("ufameasy/#")
@@ -169,7 +166,6 @@ def on_connect(client, userdata, flags, reason_code, properties=None):
 
 def on_disconnect(client, userdata, disconnect_flags, reason_code, properties=None):
     """Record broker disconnects reported by Paho's v2 callback API."""
-    insert_net_event("mqtt_disconnect", detail=f"rc={reason_code}")
 
 
 def on_message(client, userdata, msg):
@@ -223,14 +219,6 @@ def _handle_message(msg):
             data = json.loads(payload)
 
             if channel == STATE_SEGMENT:
-                now = time.monotonic()
-                previous = _last_rmc_state_at.get(device_id)
-                _last_rmc_state_at[device_id] = now
-                if previous is not None and now - previous > 20.0:
-                    insert_net_event(
-                        "state_gap", device_id=device_id, value=now - previous,
-                        detail="rmc/state",
-                    )
                 updated = state.update_rmc_state(device_id, data)
                 register_device(device_id, device_id)
                 machine_ip = data.get("machine_ip")
@@ -289,6 +277,19 @@ def _handle_message(msg):
                     update_session_file_name(session_id, file_name)
                 except Exception as exc:
                     print(f"[DB] update_session_file_name failed: {exc}")
+
+            # UFAMeasy sends the G-code header comment lines with the job so the
+            # dashboard can show the settings even for a plain G-code run.
+            header = data.get("gcode_header")
+            if session_id and isinstance(header, list) and header:
+                try:
+                    from server.gcode_header import parse_header_lines
+                    from server.db import update_session_gcode_params
+                    sections = parse_header_lines(header)
+                    if sections:
+                        update_session_gcode_params(session_id, sections)
+                except Exception as exc:
+                    print(f"[DB] update_session_gcode_params failed: {exc}")
 
             # Store in state so WS /init can read it
             if file_name:

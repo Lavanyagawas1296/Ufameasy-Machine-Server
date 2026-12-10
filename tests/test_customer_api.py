@@ -582,68 +582,66 @@ class CustomerApiTests(unittest.TestCase):
                 state.rmc_files[dev] = [f"{dev}.gcode"]
 
         try:
-            with patch.object(main, "_record_net_event"):
-                ws_client = TestClient(main.app)
-                ws_client.cookies.set(AUTH_COOKIE_NAME, create_access_token(
-                    "customer-viewer", role="customer_viewer", device="customer-test-device"))
-                with ws_client.websocket_connect("/ws", headers={"origin": "http://testserver"}) as ws:
-                    init_raw = ws.receive_text()
-                    init_msg = json.loads(init_raw)
-                    self.assertEqual(set(init_msg.keys()), {"type", "device_id", "status", "loaded_file", "last_seen"})
-                    self.assertEqual(init_msg["type"], "customer_telemetry_update")
-                    self.assertEqual(init_msg["device_id"], "customer-test-device")
-                    for forbidden in (*internal_devices, "rmc_states", "rmc_files", "active_sessions", "sessions_data", "live_runtime"):
-                        self.assertNotIn(forbidden, init_raw)
+            ws_client = TestClient(main.app)
+            ws_client.cookies.set(AUTH_COOKIE_NAME, create_access_token(
+                "customer-viewer", role="customer_viewer", device="customer-test-device"))
+            with ws_client.websocket_connect("/ws", headers={"origin": "http://testserver"}) as ws:
+                init_raw = ws.receive_text()
+                init_msg = json.loads(init_raw)
+                self.assertEqual(set(init_msg.keys()), {"type", "device_id", "status", "loaded_file", "last_seen"})
+                self.assertEqual(init_msg["type"], "customer_telemetry_update")
+                self.assertEqual(init_msg["device_id"], "customer-test-device")
+                for forbidden in (*internal_devices, "rmc_states", "rmc_files", "active_sessions", "sessions_data", "live_runtime"):
+                    self.assertNotIn(forbidden, init_raw)
 
-                    async def _exercise_broadcasts():
-                        await main.manager.broadcast({"type": "rmc_state", "device_id": "machine_rohan", "data": {"job_state": "printing"}})
-                        await main.manager.broadcast({"type": "session_start", "device_id": "customer-test-device", "session_id": "s1"})
-                        await main.manager.broadcast({"type": "customer_telemetry_update", "device_id": "nidhi"})
-                        await main.manager.broadcast({"type": "customer_telemetry_update", "device_id": "customer-test-device"})
+                async def _exercise_broadcasts():
+                    await main.manager.broadcast({"type": "rmc_state", "device_id": "machine_rohan", "data": {"job_state": "printing"}})
+                    await main.manager.broadcast({"type": "session_start", "device_id": "customer-test-device", "session_id": "s1"})
+                    await main.manager.broadcast({"type": "customer_telemetry_update", "device_id": "nidhi"})
+                    await main.manager.broadcast({"type": "customer_telemetry_update", "device_id": "customer-test-device"})
 
-                    ws.portal.call(_exercise_broadcasts)
-                    bcast_raw = ws.receive_text()
-                    bcast_msg = json.loads(bcast_raw)
-                    self.assertEqual(set(bcast_msg.keys()), {"type", "device_id", "status", "loaded_file", "last_seen"})
-                    self.assertEqual(bcast_msg["type"], "customer_telemetry_update")
-                    self.assertEqual(bcast_msg["device_id"], "customer-test-device")
-                    for dev in internal_devices:
-                        self.assertNotIn(dev, bcast_raw)
+                ws.portal.call(_exercise_broadcasts)
+                bcast_raw = ws.receive_text()
+                bcast_msg = json.loads(bcast_raw)
+                self.assertEqual(set(bcast_msg.keys()), {"type", "device_id", "status", "loaded_file", "last_seen"})
+                self.assertEqual(bcast_msg["type"], "customer_telemetry_update")
+                self.assertEqual(bcast_msg["device_id"], "customer-test-device")
+                for dev in internal_devices:
+                    self.assertNotIn(dev, bcast_raw)
 
-                    # Immediate Paused -> Running state change pushes /ws payload with new status and no other device.
-                    state.update_machine_status("customer-test-device", status="paused", source="rmc")
-                    cached_paused = customer_stats.overview("customer-test-device", "7d")
-                    self.assertEqual(cached_paused["status"]["state"], "paused")
+                # Immediate Paused -> Running state change pushes /ws payload with new status and no other device.
+                state.update_machine_status("customer-test-device", status="paused", source="rmc")
+                cached_paused = customer_stats.overview("customer-test-device", "7d")
+                self.assertEqual(cached_paused["status"]["state"], "paused")
 
-                    state.update_machine_status("customer-test-device", status="running", source="rmc")
-                    state.update_parameter("customer-test-device", "current_file", "part_run.gcode")
+                state.update_machine_status("customer-test-device", status="running", source="rmc")
+                state.update_parameter("customer-test-device", "current_file", "part_run.gcode")
 
-                    async def _push_state_change():
-                        await main.manager.broadcast({"type": "rmc_state", "device_id": "customer-test-device", "data": {"job_state": "running"}})
+                async def _push_state_change():
+                    await main.manager.broadcast({"type": "rmc_state", "device_id": "customer-test-device", "data": {"job_state": "running"}})
 
-                    ws.portal.call(_push_state_change)
-                    state_raw = ws.receive_text()
-                    state_msg = json.loads(state_raw)
-                    self.assertEqual(state_msg["type"], "customer_telemetry_update")
-                    self.assertEqual(state_msg["device_id"], "customer-test-device")
-                    self.assertEqual(state_msg["status"], "running")
-                    self.assertEqual(state_msg["loaded_file"], "part_run.gcode")
-                    self.assertIsNotNone(state_msg["last_seen"])
-                    for dev in internal_devices:
-                        self.assertNotIn(dev, state_raw)
+                ws.portal.call(_push_state_change)
+                state_raw = ws.receive_text()
+                state_msg = json.loads(state_raw)
+                self.assertEqual(state_msg["type"], "customer_telemetry_update")
+                self.assertEqual(state_msg["device_id"], "customer-test-device")
+                self.assertEqual(state_msg["status"], "running")
+                self.assertEqual(state_msg["loaded_file"], "part_run.gcode")
+                self.assertIsNotNone(state_msg["last_seen"])
+                for dev in internal_devices:
+                    self.assertNotIn(dev, state_raw)
 
-                    # Cached overview must also overlay Paused -> Running immediately.
-                    overlaid = customer_stats.overview("customer-test-device", "7d")
-                    self.assertEqual(overlaid["status"]["state"], "running")
-                    self.assertEqual(overlaid["loaded_file"], "part_run.gcode")
+                # Cached overview must also overlay Paused -> Running immediately.
+                overlaid = customer_stats.overview("customer-test-device", "7d")
+                self.assertEqual(overlaid["status"]["state"], "running")
+                self.assertEqual(overlaid["loaded_file"], "part_run.gcode")
 
-            with patch.object(main, "_record_net_event"):
-                op_client = TestClient(main.app)
-                op_client.cookies.set(AUTH_COOKIE_NAME, create_access_token("operator-viewer", role="operator"))
-                with op_client.websocket_connect("/ws", headers={"origin": "http://testserver"}) as ws:
-                    op_init = json.loads(ws.receive_text())
-                    self.assertEqual(op_init["type"], "init")
-                    self.assertIn("machine_rohan", op_init["rmc_states"])
+            op_client = TestClient(main.app)
+            op_client.cookies.set(AUTH_COOKIE_NAME, create_access_token("operator-viewer", role="operator"))
+            with op_client.websocket_connect("/ws", headers={"origin": "http://testserver"}) as ws:
+                op_init = json.loads(ws.receive_text())
+                self.assertEqual(op_init["type"], "init")
+                self.assertIn("machine_rohan", op_init["rmc_states"])
         finally:
             import gc
             mqtt_client._active_sessions.clear()

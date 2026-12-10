@@ -18,8 +18,8 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from server.state_store import state
@@ -29,14 +29,13 @@ from server.routes import router
 from server.customer_routes import router as customer_router
 from server.ws_manager import manager
 from server.db import init_db
-from server.db import insert_net_event, mark_rmc_inflight_unknown
+from server.db import mark_rmc_inflight_unknown
 from server.rmc_service import rmc_service
 from server import db as server_db
 from server import security
 from server.security import (
     CurrentUser,
     VIEW_CUSTOMER_DASHBOARD,
-    VIEW_DIAGNOSTICS,
     VIEW_MAIN_DASHBOARD,
     user_from_request,
 )
@@ -97,15 +96,30 @@ async def lifespan(app: FastAPI):
             pass
     start_mqtt()
     telemetry_task = asyncio.create_task(_customer_telemetry_notifications())
+    housekeeping_task = asyncio.create_task(_housekeeping())
     try:
         yield
     finally:
-        if telemetry_task is not None:
-            telemetry_task.cancel()
+        for task in (telemetry_task, housekeeping_task):
+            task.cancel()
             try:
-                await telemetry_task
+                await task
             except asyncio.CancelledError:
                 pass
+
+
+HOUSEKEEPING_INTERVAL_S = 3600
+
+
+async def _housekeeping() -> None:
+    """Hourly cleanup, so a server that runs for weeks does not keep expired logins."""
+    while True:
+        await asyncio.sleep(HOUSEKEEPING_INTERVAL_S)
+        for job in (server_db.purge_expired_login_sessions,):
+            try:
+                await asyncio.to_thread(job)
+            except Exception:
+                logger.exception("Housekeeping job %s failed", job.__name__)
 
 _docs_enabled = os.getenv("UFAMEASY_DOCS") == "1"
 
@@ -283,39 +297,6 @@ async def security_headers_middleware(request: Request, call_next):
     return response
 
 
-def _record_net_event(**event) -> None:
-    """Schedule persistence so request and websocket paths never wait on SQLite."""
-    asyncio.create_task(asyncio.to_thread(insert_net_event, **event))
-
-
-def _record_http_diagnostics(request: Request, path: str, latency: float, status_code: int) -> None:
-    event = {
-        "client_ip": _client_ip(request),
-        "client_id": request.headers.get("X-Client-Id"),
-        "value": latency,
-        "detail": f"{request.method} {path} status={status_code}",
-    }
-    _record_net_event(kind="request", **event)
-    if latency > 1.0:
-        _record_net_event(kind="slow_request", **event)
-    if status_code >= 500:
-        _record_net_event(kind="error_response", **event)
-
-
-@app.middleware("http")
-async def network_diagnostics_middleware(request: Request, call_next):
-    path = request.url.path
-    if path.startswith("/static") or path == "/ws" or path == "/diagnostics" or path.startswith("/api/diagnostics/") or path in {"/api/ping", "/api/speedtest"}:
-        return await call_next(request)
-    started = time.perf_counter()
-    try:
-        response = await call_next(request)
-    except Exception:
-        _record_http_diagnostics(request, path, time.perf_counter() - started, 500)
-        raise
-    _record_http_diagnostics(request, path, time.perf_counter() - started, response.status_code)
-    return response
-
 @app.get("/")
 def root(request: Request, view: str | None = None):
     """Serve the dashboard for the user's role (main for staff, customer for customers)."""
@@ -359,32 +340,6 @@ def customer_health():
 @app.get("/customer/", include_in_schema=False)
 def customer_redirect():
     return RedirectResponse("/?view=customer", status_code=303)
-
-
-@app.get("/diagnostics")
-def diagnostics_page(request: Request):
-    user = user_from_request(request)
-    if user is None:
-        return RedirectResponse("/login", status_code=303)
-    if not user.has(VIEW_DIAGNOSTICS):
-        raise HTTPException(status_code=403, detail="Not allowed for your role")
-    return FileResponse("ui/network.html")
-
-
-@app.get("/api/ping")
-def ping():
-    """Return a lightweight, unauthenticated network timing probe."""
-    return {"t": int(time.time() * 1000)}
-
-
-@app.get("/api/speedtest", dependencies=[Depends(require_auth)])
-def speedtest(kb: int = Query(default=256, ge=1)):
-    """Return a bounded random payload for browser throughput measurements."""
-    return Response(
-        content=os.urandom(min(kb, 512) * 1024),
-        media_type="application/octet-stream",
-        headers={"Cache-Control": "no-store"},
-    )
 
 
 @app.get("/login")
@@ -567,12 +522,6 @@ async def websocket_endpoint(websocket: WebSocket):
         customer_device = None
         meta = {"user": user.username, "internal": True}
     await manager.connect(websocket, meta)
-    connected_at = time.monotonic()
-    _record_net_event(
-        kind="ws_connect",
-        client_ip=websocket.client.host if websocket.client else "unknown",
-        client_id=websocket.headers.get("X-Client-Id"),
-    )
     await asyncio.sleep(0.1)
     try:
         if customer_view:
@@ -625,12 +574,6 @@ async def websocket_endpoint(websocket: WebSocket):
         pass
     finally:
         await manager.disconnect(websocket)
-        _record_net_event(
-            kind="ws_disconnect",
-            client_ip=websocket.client.host if websocket.client else "unknown",
-            client_id=websocket.headers.get("X-Client-Id"),
-            value=time.monotonic() - connected_at,
-        )
 
 app.include_router(router)
 app.include_router(customer_router)

@@ -12,7 +12,7 @@ TEST_URL = os.getenv("TEST_DATABASE_URL", "").strip()
 
 _TABLES = (
     "telemetry_events, rmc_command_history, rmc_commands, rmc_control_locks, rmc_lock_events, "
-    "rmc_server_files, gcode_files, net_events, param_snapshots, slice_data, runtime_log, "
+    "rmc_server_files, gcode_files, param_snapshots, slice_data, runtime_log, "
     "sessions, devices, user_sessions, audit_log, users, sites, companies"
 )
 
@@ -124,6 +124,8 @@ class PostgresBackendTests(unittest.TestCase):
         ])
         count = routes._count_finished_jobs(None, timedelta(days=1), now=datetime(2026, 12, 9, 12))
         self.assertEqual(count, 1)
+        self.assertEqual(routes._count_finished_jobs(None, timedelta(days=1), now=datetime(2026, 12, 9, 12),
+                                                     device_id="other_machine"), 0)
         logs = routes._local_log_rows(10)
         self.assertEqual([r["event_id"] for r in logs], ["b", "a"])
         self.assertEqual(json.loads(logs[0]["payload"]), {"status": "completed"})

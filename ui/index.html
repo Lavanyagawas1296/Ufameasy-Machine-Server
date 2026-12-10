@@ -260,11 +260,6 @@
       background: currentColor;
     }
 
-    .network-badge { position: relative; }
-    .network-badge button { font: inherit; color: inherit; background: transparent; border: 0; cursor: pointer; padding: 0; }
-    .network-badge.warn { background: rgba(255, 190, 70, 0.12); border-color: rgba(255, 190, 70, 0.3); color: #f4bc45; }
-    .network-badge.bad { background: rgba(255, 92, 114, 0.1); border-color: rgba(255, 92, 114, 0.25); color: var(--red); }
-    .network-details { position: absolute; z-index: 20; top: calc(100% + 8px); left: 0; width: 245px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); box-shadow: 0 10px 24px rgba(0,0,0,.25); font-size: 12px; line-height: 1.6; }
 
     .topbar-right {
       display: flex;
@@ -426,6 +421,22 @@
       color: var(--red);
       border: 1px solid rgba(255, 92, 114, 0.25);
     }
+
+    body.machine-offline .pos-axis-val, body.machine-offline .ind-item { opacity: .45; filter: grayscale(1); }
+    .user-chip { display: flex; align-items: center; gap: 8px; }
+    .user-chip-text { display: flex; flex-direction: column; line-height: 1.15; }
+    .user-chip-text strong { font-size: 12px; color: #fff; }
+    .user-chip-text span { font-size: 10px; color: #a9b8c8; }
+    .status-pill.run { background: rgba(37,185,240,.12); color: var(--accent); border: 1px solid rgba(37,185,240,.35); }
+    .status-pill.warn { background: rgba(255,184,77,.12); color: #ffb84d; border: 1px solid rgba(255,184,77,.35); }
+    .status-pill.muted { background: rgba(140,160,180,.12); color: #a9b8c8; border: 1px solid rgba(140,160,180,.3); }
+
+    /* G-code job settings (History) */
+    .gp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; padding: 14px; }
+    .gp-section h4 { margin: 0 0 8px; font-size: 11px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: .06em; }
+    .gp-section dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 0; font-size: 12px; }
+    .gp-section dt { color: #b8c7d6; }
+    .gp-section dd { margin: 0; color: #fff; font-family: var(--font-mono); text-align: right; }
 
     /* Center Grid (Camera + Status Panels) */
     .center-grid {
@@ -1650,7 +1661,10 @@
       user-select: none;
     }
     .rmc-btn:disabled {
-      opacity: 0.35;
+      background: #1a2a3a !important;
+      color: #6b7f93 !important;
+      border: 1px solid #24384c !important;
+      opacity: 0.6;
       cursor: not-allowed;
       filter: grayscale(0.8);
       pointer-events: auto;
@@ -2486,7 +2500,7 @@
   <!-- SIDEBAR -->
   <aside class="sidebar">
     <div class="brand">
-      <img src="/static/Unnati.svg" alt="Logo">
+      <img src="/customer-assets/unnati.svg" alt="Logo">
       <div>
         <div class="brand-title">UFAM<span>easy</span></div>
         <div class="brand-subtitle">Machine Server</div>
@@ -2512,18 +2526,18 @@
       </button>
       <button data-view="machineAccess" type="button" onclick="switchTab('machineAccess')">
         <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-        <span>Machine Access</span>
+        <span>Logs</span>
       </button>
       <button data-view="trends" type="button" onclick="switchTab('trends')">
         <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-        <span>Previous Trends</span>
+        <span>Trends</span>
       </button>
     </nav>
 
     <div class="side-footer">
-      <div class="status-row">
-        <span class="pulse-dot"></span>
-        <span>Machine Online</span>
+      <div class="status-row" id="sideMachineRow">
+        <span class="pulse-dot" id="sideMachineDot"></span>
+        <span id="sideMachineText">Machine status unknown</span>
       </div>
     </div>
   </aside>
@@ -2534,7 +2548,7 @@
     <header class="topbar">
       <div class="topbar-left">
         <div class="mobile-brand-logo" title="UFAMeasy Machine Server">
-          <img src="/static/Unnati.svg" alt="UFAMeasy">
+          <img src="/customer-assets/unnati.svg" alt="UFAMeasy">
         </div>
         <div class="device-select-wrap">
           <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
@@ -2547,10 +2561,6 @@
           <span class="dot" id="statusDot"></span>
           <span id="statusText">Disconnected</span>
         </div>
-        <div id="networkBadge" class="topbar-status-badge network-badge bad" title="Network diagnostics">
-          <button id="networkBadgeButton" type="button" aria-expanded="false" aria-controls="networkDetails"><span class="dot"></span><span id="networkBadgeText">Network: checking</span></button>
-          <div id="networkDetails" class="network-details" hidden></div>
-        </div>
       </div>
 
       <div class="topbar-right">
@@ -2561,7 +2571,7 @@
         </div>
 
         <div class="topbar-time" id="topbarClock">-- : -- : --</div>
-        <div class="user-avatar" title="UFAM Server">U</div>
+        <div class="user-chip"><div class="user-avatar" id="userAvatar" title="">?</div><div class="user-chip-text"><strong id="userName">—</strong><span id="userRole"></span></div></div>
         <button id="logoutBtn" type="button" class="action-btn" style="padding:5px 10px;">Log out</button>
       </div>
     </header>
@@ -2582,11 +2592,11 @@
 
         <div class="kpi-card">
           <div class="kpi-header">
-            <span>Machine hrs</span>
+            <span>Total run hours</span>
             <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
           </div>
           <div class="kpi-val" id="machineOverviewHours">—</div>
-          <div class="kpi-sub">Machine uptime</div>
+          <div class="kpi-sub">All jobs on this machine</div>
         </div>
 
         <!-- Current File -->
@@ -2596,14 +2606,14 @@
             <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>
           </div>
           <div class="kpi-val" id="rtFile">&mdash;</div>
-          <div class="kpi-sub" id="rtLayerText">Layer 0 / 0</div>
+          <div class="kpi-sub" id="rtLayerText">Layer —</div>
         </div>
 
         <!-- Build Progress -->
         <div class="kpi-card">
           <div class="kpi-header">
             <span>Build Progress</span>
-            <span id="progressPct" style="font-family:var(--font-mono);font-weight:700;color:var(--accent);">0.0%</span>
+            <span id="progressPct" style="font-family:var(--font-mono);font-weight:700;color:var(--accent);">—</span>
           </div>
           <div class="kpi-bar-wrap">
             <div id="progressBar" class="kpi-bar-fill"></div>
@@ -2659,8 +2669,8 @@
             <div class="idle-icon-ring">
               <svg width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
             </div>
-            <div class="idle-title">No live process running</div>
-            <div class="idle-desc">Real-time machine camera feed (WebRTC). Connect to visually monitor deposition or melt pool.</div>
+            <div class="idle-title">Live camera</div>
+            <div class="idle-desc">Watch the machine's camera in real time. The stream is available while the machine PC is publishing video.</div>
             <button class="action-btn primary" id="cameraLiveBtn" type="button">
               <svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
               <span>Watch Live Stream</span>
@@ -2690,7 +2700,7 @@
               <div class="pos-header-row">
                 <div class="pos-conn-indicator">
                   <span class="pos-dot" id="posConnDot"></span>
-                  <span id="posConnText">Connected</span>
+                  <span id="posConnText">—</span>
                 </div>
                 <select id="posModeSelect" class="pos-mode-select">
                   <option value="xma">MACH POS</option>
@@ -2705,27 +2715,27 @@
                 <!-- Row 1: X & Y -->
                 <div class="pos-axis-item">
                   <span class="pos-axis-label">X</span>
-                  <span class="pos-axis-val" id="axis-X">+000.000 mm</span>
+                  <span class="pos-axis-val" id="axis-X">—</span>
                 </div>
                 <div class="pos-axis-item">
                   <span class="pos-axis-label">Y</span>
-                  <span class="pos-axis-val" id="axis-Y">+000.000 mm</span>
+                  <span class="pos-axis-val" id="axis-Y">—</span>
                 </div>
 
                 <!-- Row 2: Z & B -->
                 <div class="pos-axis-item">
                   <span class="pos-axis-label">Z</span>
-                  <span class="pos-axis-val" id="axis-Z">+000.000 mm</span>
+                  <span class="pos-axis-val" id="axis-Z">—</span>
                 </div>
                 <div class="pos-axis-item">
                   <span class="pos-axis-label">B</span>
-                  <span class="pos-axis-val" id="axis-B">+000.000 mm</span>
+                  <span class="pos-axis-val" id="axis-B">—</span>
                 </div>
 
                 <!-- Row 3: C -->
                 <div class="pos-axis-item">
                   <span class="pos-axis-label">C</span>
-                  <span class="pos-axis-val" id="axis-C">+000.000 mm</span>
+                  <span class="pos-axis-val" id="axis-C">—</span>
                 </div>
               </div>
 
@@ -2768,7 +2778,7 @@
                     <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
                   </div>
                   <div class="equip-name">Laser</div>
-                  <div id="rtLaser"><span class="status-pill off">OFF</span></div>
+                  <div id="rtLaser"><span class="status-pill muted">—</span></div>
                 </div>
                 <!-- Gas -->
                 <div class="equip-item">
@@ -2776,7 +2786,7 @@
                     <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
                   </div>
                   <div class="equip-name">Gas</div>
-                  <div id="rtGas"><span class="status-pill off">OFF</span></div>
+                  <div id="rtGas"><span class="status-pill muted">—</span></div>
                 </div>
 
                 <!-- PF Gas -->
@@ -2785,7 +2795,7 @@
                     <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/><line x1="12" y1="10" x2="12" y2="16"/><line x1="9" y1="13" x2="15" y2="13"/></svg>
                   </div>
                   <div class="equip-name">PF Gas</div>
-                  <div id="rtPfGas"><span class="status-pill off">OFF</span></div>
+                  <div id="rtPfGas"><span class="status-pill muted">—</span></div>
                 </div>
                 <!-- Powder -->
                 <div class="equip-item">
@@ -2793,7 +2803,7 @@
                     <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="19" cy="6" r="2"/><circle cx="5" cy="18" r="2"/></svg>
                   </div>
                   <div class="equip-name">Powder</div>
-                  <div id="rtPowder"><span class="status-pill off">OFF</span></div>
+                  <div id="rtPowder"><span class="status-pill muted">—</span></div>
                 </div>
                 <!-- Light -->
                 <div class="equip-item">
@@ -2801,7 +2811,7 @@
                     <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><line x1="9" y1="18" x2="15" y2="18"/><line x1="10" y1="22" x2="14" y2="22"/><path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14"/></svg>
                   </div>
                   <div class="equip-name">Light</div>
-                  <div id="rtLight"><span class="status-pill off">OFF</span></div>
+                  <div id="rtLight"><span class="status-pill muted">—</span></div>
                 </div>
               </div>
             </div>
@@ -2849,21 +2859,7 @@
       </div>
 
       <!-- BOTTOM ROW (Events Log + Live Parameters) -->
-      <div class="bottom-grid">
-        <!-- Events Log -->
-        <div class="panel-card">
-          <div class="card-head">
-            <div class="card-title">
-              <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
-              <span>Recent Activity &amp; Events</span>
-            </div>
-            <span style="font-size:11px;color:var(--muted);" id="eventsCount">0 events</span>
-          </div>
-          <div class="events-box">
-            <ul id="eventsList" class="events-list"></ul>
-          </div>
-        </div>
-
+      <div class="bottom-grid" style="grid-template-columns:1fr;">
         <!-- Live Runtime Parameters -->
         <div class="panel-card">
           <div class="card-head">
@@ -2892,7 +2888,7 @@
           <div id="rmcLockStatusWrap" style="display:flex;align-items:center;gap:8px;">
             <span id="rmcLockBadge" class="rmc-tag tag-off" title="Control lock state">
               <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-              <span id="rmcLockText">Unlocked</span>
+              <span id="rmcLockText">—</span>
             </span>
             <button class="action-btn primary" id="rmcTakeLockBtn" type="button" title="Acquire exclusive control lock for this machine">
               <span>Take Control</span>
@@ -2902,7 +2898,7 @@
             </button>
             <button class="action-btn" id="rmcRequestReleaseBtn" type="button" style="display:none;">Request release</button>
             <button class="action-btn" id="rmcForceTakeBtn" type="button" style="display:none;">Force take</button>
-            <span id="rmcControlStatus" class="rmc-tag tag-off">Controls locked</span>
+            <span id="rmcControlStatus" class="rmc-tag tag-off" style="display:none;"></span>
             <button class="action-btn primary" id="rmcUnlockControlBtn" type="button">Unlock Controls</button>
             <button class="action-btn" id="rmcLockControlBtn" type="button" style="display:none;">Lock Controls</button>
           </div>
@@ -3097,7 +3093,7 @@
         <div class="page-header-text">
           <div class="eyebrow">Session Logs</div>
           <h1>Session History</h1>
-          <p>Past run files — click <strong>View Params</strong> on any session to inspect its recorded parameters</p>
+          <p>Past jobs on this machine — click <strong>View job settings</strong> to see the settings from the G-code file</p>
         </div>
       </div>
 
@@ -3124,8 +3120,8 @@
     <main class="view-page" id="view-machineAccess">
       <div class="page-header">
         <div class="page-header-text">
-          <div class="eyebrow">Remote Connectivity</div>
-          <h1>Machine Access</h1>
+          <div class="eyebrow">Machine logs</div>
+          <h1>Logs</h1>
           <p>Diagnostic logs uploaded from the selected machine</p>
         </div>
       </div>
@@ -3339,35 +3335,6 @@
 <script>
   const nativeFetch = window.fetch.bind(window);
   let redirectingToLogin = false;
-  const networkEventQueue = [];
-  const diagnosticsEventUrl = "/api/diagnostics/client-events";
-  let flushingNetworkEvents = false;
-  function queueNetworkEvent(kind, value, detail) {
-    if (networkEventQueue.length < 100) {
-      networkEventQueue.push({ kind, value, detail: String(detail || "").slice(0, 500), ts: new Date().toISOString() });
-    }
-  }
-  async function flushNetworkEvents() {
-    if (flushingNetworkEvents || !networkEventQueue.length || !navigator.onLine) return;
-    flushingNetworkEvents = true;
-    const events = networkEventQueue.splice(0, 50);
-    try {
-      const response = await nativeFetch(diagnosticsEventUrl, {
-        method: "POST", credentials: "same-origin", keepalive: true,
-        headers: { "Content-Type": "application/json", "X-Client-Id": myClientId || "" },
-        body: JSON.stringify(events),
-      });
-      if (!response.ok) throw new Error(`Diagnostics upload failed: ${response.status}`);
-    } catch (_) {
-      // Diagnostics must never interfere with the operator UI.
-      networkEventQueue.unshift(...events);
-      networkEventQueue.length = Math.min(networkEventQueue.length, 100);
-    } finally {
-      flushingNetworkEvents = false;
-    }
-  }
-  setInterval(flushNetworkEvents, 30000);
-  window.addEventListener("online", () => { flushNetworkEvents(); sampleRtt(); });
   // Hung GETs on flaky Wi-Fi otherwise hold the browser's per-host connection
   // slots indefinitely. Only idempotent GETs get a timeout; commands/locks
   // (POST/DELETE) and legitimately slow transfers are left untouched.
@@ -3376,8 +3343,6 @@
   window.fetch = async (input, init = {}) => {
     const method = (init.method || "GET").toUpperCase();
     const url = typeof input === "string" ? input : input.url;
-    const isDiagnosticsFlush = String(url).includes(diagnosticsEventUrl);
-    const started = performance.now();
     let timer = null;
     if (method === "GET" && !init.signal && !SLOW_GET_PATHS.some(p => url.includes(p))) {
       const controller = new AbortController();
@@ -3386,106 +3351,15 @@
     }
     try {
       const response = await nativeFetch(input, { ...init, credentials: "same-origin" });
-      const elapsed = (performance.now() - started) / 1000;
-      if (!isDiagnosticsFlush && elapsed > 2) queueNetworkEvent("fetch_slow", elapsed, `${method} ${url}`);
-      if (!isDiagnosticsFlush && !response.ok) queueNetworkEvent("fetch_fail", elapsed, `${method} ${url} status=${response.status}`);
       if (response.status === 401 && !redirectingToLogin) {
         redirectingToLogin = true;
         window.location.replace("/login");
       }
       return response;
-    } catch (error) {
-      if (!isDiagnosticsFlush) queueNetworkEvent("fetch_fail", (performance.now() - started) / 1000, `${method} ${url}`);
-      throw error;
     } finally {
       if (timer) clearTimeout(timer);
     }
   };
-
-  const rttSamples = [];
-  let latestSpeedMbps = null;
-  let speedTestInProgress = false;
-  const networkBadge = document.getElementById("networkBadge");
-  const networkBadgeText = document.getElementById("networkBadgeText");
-  const networkDetails = document.getElementById("networkDetails");
-  const networkBadgeButton = document.getElementById("networkBadgeButton");
-  const median = values => {
-    if (!values.length) return null;
-    const sorted = [...values].sort((a, b) => a - b);
-    const middle = Math.floor(sorted.length / 2);
-    return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-  };
-  function rttStats() {
-    const successes = rttSamples.filter(Number.isFinite);
-    const differences = successes.slice(1).map((value, index) => Math.abs(value - successes[index]));
-    return {
-      median: median(successes), min: successes.length ? Math.min(...successes) : null,
-      max: successes.length ? Math.max(...successes) : null,
-      jitter: differences.length ? differences.reduce((sum, value) => sum + value, 0) / differences.length : 0,
-      loss_pct: rttSamples.length ? ((rttSamples.length - successes.length) * 100) / rttSamples.length : 100,
-      n: successes.length,
-    };
-  }
-  function updateNetworkBadge() {
-    const stats = rttStats();
-    const online = navigator.onLine;
-    const state = online && stats.median !== null && stats.median < 100 && stats.loss_pct === 0 ? "ok"
-      : online && stats.median !== null && stats.median < 300 && stats.loss_pct < 5 ? "warn" : "bad";
-    networkBadge.className = `topbar-status-badge network-badge ${state}`;
-    networkBadgeText.textContent = stats.median === null ? "Network: unavailable" : `Network: ${stats.median.toFixed(1)} ms`;
-    const connection = navigator.connection;
-    const connectionText = connection ? `${connection.effectiveType || "unknown"}, ${connection.downlink ?? "—"} Mbps, ${connection.rtt ?? "—"} ms` : "Unavailable";
-    networkDetails.textContent = `Median: ${stats.median === null ? "—" : `${stats.median.toFixed(1)} ms`} · Jitter: ${stats.jitter.toFixed(1)} ms · Max: ${stats.max === null ? "—" : `${stats.max.toFixed(1)} ms`} · Loss: ${stats.loss_pct.toFixed(1)}% · Speed: ${latestSpeedMbps === null ? "—" : `${latestSpeedMbps.toFixed(2)} Mbps`} · Browser connection: ${connectionText}`;
-  }
-  async function sampleRtt() {
-    const controller = new AbortController();
-    const started = performance.now();
-    const timeout = setTimeout(() => controller.abort(), 3000);
-    let sample = null;
-    try {
-      const response = await nativeFetch("/api/ping", { cache: "no-store", credentials: "same-origin", signal: controller.signal });
-      if (!response.ok) throw new Error(`Ping failed: ${response.status}`);
-      await response.json();
-      sample = performance.now() - started;
-    } catch (_) {
-      // A failed or timed-out probe is explicitly retained as loss.
-    } finally {
-      clearTimeout(timeout);
-      rttSamples.push(sample);
-      if (rttSamples.length > 20) rttSamples.shift();
-      const stats = rttStats();
-      queueNetworkEvent("rtt", stats.median, JSON.stringify({ min: stats.min, max: stats.max, jitter: stats.jitter, loss_pct: stats.loss_pct, n: stats.n }));
-      updateNetworkBadge();
-      flushNetworkEvents();
-    }
-  }
-  async function sampleSpeed() {
-    if (speedTestInProgress || document.visibilityState !== "visible" || !navigator.onLine) return;
-    speedTestInProgress = true;
-    const started = performance.now();
-    try {
-      const response = await nativeFetch("/api/speedtest?kb=256", { cache: "no-store", credentials: "same-origin" });
-      if (!response.ok) throw new Error(`Speed test failed: ${response.status}`);
-      const bytes = (await response.arrayBuffer()).byteLength;
-      latestSpeedMbps = (bytes * 8) / ((performance.now() - started) / 1000) / 1000000;
-      if (Number.isFinite(latestSpeedMbps)) queueNetworkEvent("speed", latestSpeedMbps, "");
-    } catch (_) {
-      // The speed probe is optional and must never disrupt the UI.
-    } finally {
-      speedTestInProgress = false;
-      updateNetworkBadge();
-      flushNetworkEvents();
-    }
-  }
-  networkBadgeButton.addEventListener("click", () => {
-    networkDetails.hidden = !networkDetails.hidden;
-    networkBadgeButton.setAttribute("aria-expanded", String(!networkDetails.hidden));
-  });
-  updateNetworkBadge();
-  sampleRtt();
-  setInterval(sampleRtt, 10000);
-  setInterval(sampleSpeed, 60000);
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") sampleSpeed(); });
 
   // DOM References
   const tableBody = document.getElementById("tableBody");
@@ -3789,7 +3663,9 @@
   }
 
   function pill(on) {
-    return `<span class="status-pill ${on ? 'on' : 'off'}">${on ? 'ON' : 'OFF'}</span>`;
+    // Grey "Off" is a normal state; red is kept for faults and alarms.
+    if (machineOffline) return '<span class="status-pill muted">—</span>';
+    return `<span class="status-pill ${on ? 'on' : 'muted'}">${on ? 'On' : 'Off'}</span>`;
   }
 
   function normalizeBool(val) {
@@ -3823,17 +3699,58 @@
     return String(p || "").split("/").map(encodeURIComponent).join("/");
   }
 
+  let machineOffline = true;
+  let rmcControlsUnlocked = false;
+  let currentUser = null;
+  const ROLE_LABELS = { super_admin: 'Super admin', operator: 'Operator', customer_admin: 'Customer admin', customer_viewer: 'Viewer' };
+
+  // One place that decides how the page looks when the machine is on/offline.
+  function applyMachineOnline(online, st) {
+    machineOffline = !online;
+    document.body.classList.toggle('machine-offline', !online);
+    const sideText = document.getElementById('sideMachineText');
+    const sideDot = document.getElementById('sideMachineDot');
+    if (sideText) sideText.textContent = online ? 'Machine online' : 'Machine offline';
+    if (sideDot) sideDot.style.background = online ? 'var(--green)' : '#6b7f93';
+    if (sideDot) sideDot.style.animation = online ? '' : 'none';
+    if (posConnText) posConnText.textContent = online ? 'Machine online' : (st ? `Offline since ${getOfflineSinceTime(st)}` : 'Machine offline');
+    if (posConnDot) posConnDot.style.background = online ? 'var(--green)' : '#6b7f93';
+    if (!online) {
+      ['X', 'Y', 'Z', 'B', 'C'].forEach(a => { const el = document.getElementById(`axis-${a}`); if (el) el.textContent = '—'; });
+      ['rtLaser', 'rtGas', 'rtPfGas', 'rtPowder', 'rtLight'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = '<span class="status-pill muted">—</span>';
+      });
+      const pp = document.getElementById('progressPct'); if (pp) pp.textContent = '—';
+      const lt = document.getElementById('rtLayerText'); if (lt) lt.textContent = 'Layer —';
+    }
+  }
+
+  async function loadCurrentUser() {
+    try {
+      const res = await fetch('/api/me', { cache: 'no-store' });
+      if (!res.ok) return;
+      currentUser = await res.json();
+      const name = currentUser.display_name || currentUser.username || '';
+      const av = document.getElementById('userAvatar');
+      if (av) { av.textContent = (name[0] || '?').toUpperCase(); av.title = name; }
+      const un = document.getElementById('userName'); if (un) un.textContent = name;
+      const ur = document.getElementById('userRole'); if (ur) ur.textContent = ROLE_LABELS[currentUser.role] || currentUser.role || '';
+      if (name) rmcOperatorName = name.slice(0, 40);
+    } catch (_) { /* header keeps placeholders */ }
+  }
+  loadCurrentUser();
+
   function setConn(connected) {
     currentMachineConnected = connected;
     if (statusDot && statusText) {
       statusDot.className = 'dot ' + (connected ? 'on' : '');
-      statusText.textContent = connected ? 'Connected' : 'Reconnecting...';
+      statusText.textContent = connected ? 'Server connected' : 'Server reconnecting…';
     }
     if (topbarStatusBadge) {
       topbarStatusBadge.className = 'topbar-status-badge ' + (connected ? '' : 'disconnected');
     }
-    if (posConnText) posConnText.textContent = connected ? 'Connected' : 'Offline';
-    if (posConnDot) posConnDot.style.background = connected ? 'var(--green)' : 'var(--red)';
+    if (!connected) applyMachineOnline(false, null);
     if (kpiConnVal) {
       kpiConnVal.textContent = connected ? 'Connected' : 'Reconnecting...';
       kpiConnVal.style.color = connected ? 'var(--green)' : 'var(--red)';
@@ -3859,6 +3776,7 @@
 
   // 5-Axis update (X, Y, Z, B, C)
   function update5AxisDisplay() {
+    if (machineOffline) return;
     const mode = posModeSelect ? posModeSelect.value : "xma";
     const valObj = latestPositionSets[mode] || latestPositionSets["xma"];
     if (!valObj) return;
@@ -3972,8 +3890,8 @@
     if (rtFile) rtFile.textContent = '—';
     if (topbarFile) topbarFile.textContent = '—';
     if (progressBar) progressBar.style.width = '0%';
-    if (progressPct) progressPct.textContent = '0.0%';
-    if (rtLayerText) rtLayerText.textContent = 'Layer 0 / 0';
+    if (progressPct) progressPct.textContent = '—';
+    if (rtLayerText) rtLayerText.textContent = 'Layer —';
     if (rtGas) rtGas.innerHTML = pill(false);
     if (rtPfGas) rtPfGas.innerHTML = pill(false);
     if (rtLaser) rtLaser.innerHTML = pill(false);
@@ -4288,57 +4206,68 @@
       b.classList.toggle('active', b.dataset.sid === sessionId);
     });
 
-    panelTitle.textContent = `Params — ${sessionSummary.file_name || sessionId.slice(-8)}`;
+    panelTitle.textContent = `Job settings — ${sessionSummary.file_name || 'Unnamed job'}`;
     panelContent.innerHTML = '<div class="hist-panel-empty">Loading parameters…</div>';
+    // Open the panel directly under the card that was clicked.
+    const card = document.querySelector(`.session-view-btn[data-sid="${CSS.escape(sessionId)}"]`)?.closest('.session-item');
+    if (card) card.after(panel);
     panel.classList.add('visible');
-
-    // Scroll the panel into view
     panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
     histOpenSessionId = sessionId;
 
     try {
-      const res = await fetch(`/sessions/${sessionId}/replay`);
-      const data = await res.json();
-      if (data.error) {
-        panelContent.innerHTML = `<div class="hist-panel-empty" style="color:var(--red);">Error: ${data.error}</div>`;
+      const res = await fetch(`/sessions/${encodeURIComponent(sessionId)}/gcode-params`);
+      const data = res.ok ? await res.json() : { sections: [] };
+      const sections = Array.isArray(data.sections) ? data.sections : [];
+      if (!sections.length) {
+        panelContent.innerHTML = '<div class="hist-panel-empty">No job settings for this session. Settings are read from the G-code file header; jobs run before this feature, or files without a UFAMeasy header, have none.</div>';
         return;
       }
-      const snapshots = {};
-      (data.slices || []).forEach(s => {
-        snapshots[String(s.slice_index)] = s.params_json;
+      let html = '<div class="gp-grid">';
+      sections.forEach(sec => {
+        html += `<section class="gp-section"><h4>${escapeHtml(sec.section)}</h4><dl>`;
+        (sec.params || []).forEach(p => {
+          html += `<dt>${escapeHtml(p.name)}</dt><dd>${escapeHtml(p.value)}</dd>`;
+        });
+        html += '</dl></section>';
       });
-      const rows = flattenSnapshots(snapshots);
-      if (!rows.length) {
-        panelContent.innerHTML = '<div class="hist-panel-empty">No parameter data recorded for this session.</div>';
-        return;
-      }
-      // Build an inline table in the history panel
-      let html = '<table class="hist-panel-table"><thead><tr>';
-      html += '<th>Param ID</th><th>Field</th><th>Value</th><th>Unit</th><th>Domain</th><th>Slice</th>';
-      html += '</tr></thead><tbody>';
-      let lastDomain = null;
-      rows.forEach(r => {
-        if (r.domain && r.domain !== lastDomain) {
-          lastDomain = r.domain;
-          html += `<tr><td colspan="6" style="padding:6px 14px;font-size:11px;font-weight:700;color:var(--accent);background:#0a1e30;text-transform:uppercase;letter-spacing:.06em;">${r.domain}</td></tr>`;
-        }
-        html += `<tr>
-          <td class="hpt-id">${r.param_id || '—'}</td>
-          <td>${r.field_name || r.name || '—'}</td>
-          <td class="hpt-val">${r.value != null ? r.value : '—'}</td>
-          <td style="color:var(--muted);font-size:11px;">${r.unit || '—'}</td>
-          <td style="color:var(--muted);font-size:11px;">${r.domain || '—'}</td>
-          <td class="hpt-slice">${r.slice_idx != null ? r.slice_idx : '—'}</td>
-        </tr>`;
-      });
-      html += '</tbody></table>';
+      html += '</div>';
       panelContent.innerHTML = html;
-      logEvent('session_params_viewed', sessionId.slice(-8));
     } catch (e) {
-      panelContent.innerHTML = '<div class="hist-panel-empty" style="color:var(--red);">Failed to load session data.</div>';
+      panelContent.innerHTML = '<div class="hist-panel-empty" style="color:var(--red);">Could not load the job settings.</div>';
       console.error('fetchSessionDetails error', e);
     }
+  }
+
+  function formatDateTime(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (isNaN(d)) return '—';
+    return d.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+
+  function formatDuration(startIso, endIso) {
+    if (!startIso || !endIso) return '—';
+    const ms = new Date(endIso) - new Date(startIso);
+    if (!(ms >= 0)) return '—';
+    const mins = Math.round(ms / 60000);
+    if (mins < 1) return '< 1 min';
+    const h = Math.floor(mins / 60), m = mins % 60;
+    return h ? `${h} h ${m} min` : `${m} min`;
+  }
+
+  // Session status as shown to people: label + colour class.
+  function sessionStatusView(status, isLiveSession) {
+    const st = String(status || '').toLowerCase();
+    if (st === 'running') {
+      return isLiveSession ? { label: 'Running', cls: 'run' } : { label: 'Interrupted', cls: 'muted' };
+    }
+    if (st === 'complete' || st === 'completed') return { label: 'Completed', cls: 'on' };
+    if (st === 'interrupted' || st === 'disconnected') return { label: 'Interrupted', cls: 'muted' };
+    if (st === 'stopped' || st === 'aborted' || st === 'cancelled') return { label: 'Stopped', cls: 'warn' };
+    if (st === 'error' || st === 'failed') return { label: 'Failed', cls: 'off' };
+    return { label: st ? st[0].toUpperCase() + st.slice(1) : 'Ended', cls: 'muted' };
   }
 
   // Fetch session list
@@ -4354,27 +4283,33 @@
         sessionList.innerHTML = '<div class="empty visible">No recorded sessions for this device.</div>';
         return;
       }
+      // Only the newest running session of an online machine is really running;
+      // older "running" rows never received an end message.
+      const machineOnline = !!(deviceStates[devId] && deviceStates[devId].online);
+      let liveMarked = false;
       sessions.forEach(s => {
         const item = document.createElement('div');
         item.className = 'session-item';
-        const start = s.start_time ? new Date(s.start_time).toLocaleString() : 'Unknown';
         const sid = s.session_id || '';
+        const isLive = !liveMarked && machineOnline && String(s.status).toLowerCase() === 'running';
+        if (isLive) liveMarked = true;
+        const st = sessionStatusView(s.status, isLive);
+        const name = s.file_name && s.file_name.toLowerCase() !== 'unknown' ? s.file_name : 'No file selected';
         item.innerHTML = `
           <div class="session-header">
-            <span class="sfile">${s.file_name || 'Unnamed G-code'}</span>
-            <span class="status-pill ${s.status === 'active' ? 'on' : 'off'}">${(s.status || 'ended').toUpperCase()}</span>
+            <span class="sfile">${escapeHtml(name)}</span>
+            <span class="status-pill ${st.cls}">${st.label}</span>
           </div>
           <div class="session-meta">
-            <span>ID: <strong style="font-family:var(--font-mono);">${sid.slice(-8)}</strong></span>
-            <span>Started: ${start}</span>
-            <span>Layers: <strong>${s.total_layers || '--'}</strong></span>
+            <span>Started: <strong>${formatDateTime(s.started_at)}</strong></span>
+            <span>Duration: <strong>${isLive ? 'in progress' : formatDuration(s.started_at, s.ended_at)}</strong></span>
+            <span>Layers: <strong>${s.total_layers || '—'}</strong></span>
           </div>
-          <button class="session-view-btn" data-sid="${sid}">
+          <button class="session-view-btn" data-sid="${escapeHtml(sid)}">
             <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="vertical-align:middle;margin-right:4px;"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-            View Params
+            View job settings
           </button>
         `;
-        // Only the button triggers the params panel; clicking the card itself does nothing extra
         item.querySelector('.session-view-btn').addEventListener('click', (e) => {
           e.stopPropagation();
           fetchSessionDetails(sid, s, false);
@@ -4398,7 +4333,9 @@
           devicesById.set(did, d);
           const opt = document.createElement('option');
           opt.value = did;
-          opt.textContent = did;
+          const friendly = (typeof d === 'object' && d.name && d.name !== did) ? d.name : '';
+          opt.textContent = friendly || did;
+          opt.title = did;
           deviceSelect.appendChild(opt);
         });
       }
@@ -4797,10 +4734,15 @@
     const unlocked = remaining > 0;
     if (rmcControlStatus) {
       rmcControlStatus.className = `rmc-tag ${unlocked ? "tag-busy" : "tag-off"}`;
-      rmcControlStatus.textContent = unlocked ? `Controls unlocked · ${Math.ceil(remaining / 60)}m` : "Controls locked";
+      rmcControlStatus.textContent = unlocked ? `Password OK · ${Math.ceil(remaining / 60)} min left` : "";
     }
+    if (rmcControlStatus) rmcControlStatus.style.display = unlocked ? "inline-flex" : "none";
     if (rmcUnlockControlBtn) rmcUnlockControlBtn.style.display = unlocked ? "none" : "inline-flex";
     if (rmcLockControlBtn) rmcLockControlBtn.style.display = unlocked ? "inline-flex" : "none";
+    if (unlocked !== rmcControlsUnlocked) {
+      rmcControlsUnlocked = unlocked;
+      if (typeof updateRmcUI === "function" && deviceSelect?.value) updateRmcUI(deviceSelect.value);
+    }
   }
 
   async function refreshControlStatus() {
@@ -4852,7 +4794,7 @@
   }
 
   function getCurrentUser() {
-    return "local-dev";
+    return (currentUser && (currentUser.display_name || currentUser.username)) || "";
   }
 
   function isViewerMode() {
@@ -4919,6 +4861,15 @@
   }
 
   function getOfflineSinceTime(st) {
+    const raw = st && (st.recorded_at || st.last_seen);
+    const d = raw ? new Date(raw) : null;
+    if (!d || isNaN(d.getTime())) return "recently";
+    const sameDay = d.toDateString() === new Date().toDateString();
+    const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    return sameDay ? time : `${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}, ${time}`;
+  }
+
+  function _oldOfflineSinceTime(st) {
     if (!st || !st.recorded_at) {
       const d = new Date();
       return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -5093,7 +5044,7 @@
     if (rmcLockBadge && rmcLockText && rmcTakeLockBtn && rmcReleaseLockBtn) {
       if (isLockedByMe) {
         rmcLockBadge.className = "rmc-tag tag-busy";
-        rmcLockText.textContent = `Control: You (${escapeHtml(lockedBy || myUser)})`;
+        rmcLockText.textContent = `In control: you (${lockedBy || myUser})`;
         rmcTakeLockBtn.style.display = "none";
         rmcReleaseLockBtn.style.display = "inline-flex";
         rmcRequestReleaseBtn.style.display = "none";
@@ -5101,7 +5052,7 @@
         startLockRenewal();
       } else if (isLockedByOther) {
         rmcLockBadge.className = "rmc-tag tag-off";
-        rmcLockText.textContent = `Locked by ${escapeHtml(lockedBy)}`;
+        rmcLockText.textContent = `In control: ${lockedBy}`;
         rmcTakeLockBtn.style.display = "none";
         rmcReleaseLockBtn.style.display = "none";
         rmcRequestReleaseBtn.style.display = "inline-flex";
@@ -5109,8 +5060,9 @@
         stopLockRenewal();
       } else {
         rmcLockBadge.className = "rmc-tag tag-off";
-        rmcLockText.textContent = "Unlocked";
-        rmcTakeLockBtn.style.display = isReadOnly ? "none" : "inline-flex";
+        rmcLockText.textContent = stale ? "Machine offline" : "No one in control";
+        // Step 1: unlock with the control password. Step 2: take control.
+        rmcTakeLockBtn.style.display = (isReadOnly || stale || !rmcControlsUnlocked) ? "none" : "inline-flex";
         rmcReleaseLockBtn.style.display = "none";
         rmcRequestReleaseBtn.style.display = "none";
         rmcForceTakeBtn.style.display = "none";
@@ -5235,10 +5187,12 @@
         rtStateVal.textContent = "Reconnecting";
         rtStateSub.textContent = "WebSocket reconnecting...";
       } else if (stale || st.job_state === "offline") {
-        rtState.innerHTML = '<span class="status-pill off">OFFLINE</span>';
+        applyMachineOnline(false, st);
+        rtState.innerHTML = '<span class="status-pill muted">OFFLINE</span>';
         rtStateVal.textContent = "Offline";
         rtStateSub.textContent = `Offline since ${getOfflineSinceTime(st)}`;
       } else {
+        applyMachineOnline(true, st);
         const js = (st.job_state || "idle").toLowerCase();
         if (js === "running") {
           rtState.innerHTML = '<span class="status-pill on">RUNNING</span>';
@@ -5257,7 +5211,7 @@
           rtStateVal.textContent = "Fault";
           rtStateSub.textContent = "Machine fault condition";
         } else {
-          rtState.innerHTML = '<span class="status-pill off">IDLE</span>';
+          rtState.innerHTML = '<span class="status-pill muted">IDLE</span>';
           rtStateVal.textContent = "Idle";
           rtStateSub.textContent = "No active print job";
         }
@@ -6175,11 +6129,11 @@
   rmcTakeLockBtn?.addEventListener("click", async () => {
     const did = deviceSelect.value;
     if (!did) return;
+    if (getCurrentUser()) rmcOperatorName = getCurrentUser().slice(0, 40);
     if (!rmcOperatorName) {
       const name = window.prompt("Operator name (1-40 characters):", "");
       if (!name) return;
       rmcOperatorName = name.trim();
-      localStorage.setItem("ufameasy_rmc_operator_name", rmcOperatorName);
     }
     try {
       const res = await fetch(`/api/devices/${encodeURIComponent(did)}/lock`, {
@@ -6286,8 +6240,8 @@
     rmcAuditTableBody.innerHTML = "";
     list.forEach(cmd => {
       const tr = document.createElement("tr");
-      const timeStr = cmd.issued_at ? new Date(cmd.issued_at).toLocaleTimeString() : "—";
-      const userStr = escapeHtml(cmd.issued_by || "unknown");
+      const timeStr = cmd.issued_at ? new Date(cmd.issued_at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : "—";
+      const userStr = escapeHtml(cmd.issued_by || cmd.operator_name || "unknown");
       const actStr = escapeHtml((cmd.action || "").toUpperCase());
       const status = (cmd.status || "sent").toLowerCase();
 
@@ -6609,7 +6563,6 @@
 
     socket.onerror = () => setConn(false);
     socket.onclose = () => {
-      queueNetworkEvent("ws_drop", null, "WebSocket closed");
       setConn(false);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(connectWS, 3000);

@@ -144,6 +144,8 @@ sessions = Table(
     Column("status", Text),
     Column("started_at", Text),
     Column("ended_at", Text),
+    # Job settings read from the G-code header (JSON list of sections).
+    Column("gcode_params", Text),
     Index("idx_sessions_device_started", "device_id", "started_at"),
 )
 
@@ -277,20 +279,6 @@ gcode_files = Table(
     Column("first_seen", Text, nullable=False),
     Column("last_seen", Text, nullable=False),
     Column("device_id", Text),
-)
-
-net_events = Table(
-    "net_events",
-    metadata,
-    Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("ts", Text, nullable=False),
-    Column("kind", Text, nullable=False),
-    Column("device_id", Text),
-    Column("client_ip", Text),
-    Column("client_id", Text),
-    Column("value", Float),
-    Column("detail", Text),
-    Index("idx_net_events_ts", "ts"),
 )
 
 # ---------------------------------------------------------------------------

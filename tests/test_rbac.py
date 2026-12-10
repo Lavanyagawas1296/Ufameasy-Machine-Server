@@ -25,8 +25,6 @@ class RbacTests(unittest.TestCase):
         from server import main
 
         self.main = main
-        self.net = patch.object(main, "_record_net_event")
-        self.net.start()
         self.env = patch.dict(os.environ, {"UFAM_JWT_SECRET": "rbac-test-secret"})
         self.env.start()
         create_user("boss", "super_admin")
@@ -36,7 +34,6 @@ class RbacTests(unittest.TestCase):
         create_user("acme_view", "customer_viewer", device="acme_machine", company="Acme")
 
     def tearDown(self):
-        self.net.stop()
         self.env.stop()
         db.DB_PATH, db.DATA_DIR, config.CUSTOMER_DEVICE_ID = self.saved
         security.clear_session_cache()

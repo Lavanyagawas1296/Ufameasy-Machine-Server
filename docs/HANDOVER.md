@@ -62,6 +62,7 @@ uvicorn server.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-a
   down, and logs a warning if no user accounts exist.
 - Health check: `GET /health` → `{"status":"ok"}` (no login needed).
 - Logs go to stdout/stderr.
+- Expired logins are cleaned up hourly inside the server. Nothing to schedule.
 
 ### Environment
 Full annotated list: [`.env.example`](../.env.example). Set these on the VPS:
@@ -109,6 +110,7 @@ python -m server.manage seed-tenant --company "PGP Glass" --site "Main Site" --d
 python -m server.manage create-user --username <name> --role customer_viewer --company "PGP Glass"
 python -m server.manage list-users
 python -m server.manage list-devices
+python -m server.manage set-device-name --device <device id> --name "DED Machine"   # name shown in the dashboard
 ```
 Roles: `super_admin`, `operator` (main dashboard + machine control),
 `customer_admin`, `customer_viewer` (customer dashboard, own company's machines only).
@@ -175,6 +177,10 @@ Start from the config in use today (`C:\UFAMeasy-Media\mediamtx.yml` on the test
 | `UFAMEASY_CAMERA_DSHOW_DEVICE` | camera name, e.g. `USB2.0 HD UVC WebCam` |
 | `UFAMEASY_AUTO_START_STREAM` | `1` to start video with UFAMeasy |
 
+The machine PC must run the current UFAMeasy (`production-ready` branch). It sends the
+G-code settings header with each job (History → "View job settings") and the machine's
+run hours (dashboard "Total run hours"). Older UFAMeasy builds work, but those two stay empty.
+
 **Forwarder** (sends UFAMeasy's logs to the server; starts automatically at logon):
 ```powershell
 copy tools\forwarder.env.example tools\forwarder.env    # then fill CLOUD_URL, API_KEY, DEVICE_ID
@@ -209,3 +215,5 @@ powershell -ExecutionPolicy Bypass -File tools\install_forwarder_task.ps1
 - The ingest rate limit is per client IP (60 requests/min). Behind a proxy, all forwarders
   may share one IP.
 - The FTP log code is still in `server/routes.py` but unused. It is removed after the exhibition.
+- Users, companies and machine assignment are managed with `python -m server.manage`
+  (there is no admin web page yet).
