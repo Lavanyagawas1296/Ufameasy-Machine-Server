@@ -1,0 +1,293 @@
+"""Role-based access control: users, roles, permissions and login sessions.
+
+Roles
+-----
+super_admin      UFAM staff. Everything, every company, user management, audit log.
+operator         UFAM staff. Main dashboard + remote machine control, every machine.
+customer_admin   Customer. Customer dashboard for their company's machines; manages
+                 their company's viewer accounts.
+customer_viewer  Customer. Customer dashboard for their company's machines, read-only.
+
+Sessions
+--------
+The ``ufam_auth`` cookie holds a random token.  The database stores only its
+SHA-256, so logout, password change or deactivation ends the session on the
+next request (within ``_CACHE_TTL_S``).  Passwords are hashed with Argon2id.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import secrets
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from fastapi import HTTPException, Request, status
+
+from server import db
+
+SUPER_ADMIN = "super_admin"
+OPERATOR = "operator"
+CUSTOMER_ADMIN = "customer_admin"
+CUSTOMER_VIEWER = "customer_viewer"
+ROLES = (SUPER_ADMIN, OPERATOR, CUSTOMER_ADMIN, CUSTOMER_VIEWER)
+INTERNAL_ROLES = frozenset({SUPER_ADMIN, OPERATOR})
+CUSTOMER_ROLES = frozenset({CUSTOMER_ADMIN, CUSTOMER_VIEWER})
+
+VIEW_MAIN_DASHBOARD = "view_main_dashboard"
+CONTROL_MACHINE = "control_machine"
+VIEW_CUSTOMER_DASHBOARD = "view_customer_dashboard"
+VIEW_DIAGNOSTICS = "view_diagnostics"
+MANAGE_USERS = "manage_users"                  # any user, any company
+MANAGE_COMPANY_USERS = "manage_company_users"  # viewers of one's own company
+VIEW_AUDIT = "view_audit"
+
+PERMISSIONS: dict[str, frozenset[str]] = {
+    SUPER_ADMIN: frozenset({
+        VIEW_MAIN_DASHBOARD, CONTROL_MACHINE, VIEW_CUSTOMER_DASHBOARD, VIEW_DIAGNOSTICS,
+        MANAGE_USERS, MANAGE_COMPANY_USERS, VIEW_AUDIT,
+    }),
+    OPERATOR: frozenset({VIEW_MAIN_DASHBOARD, CONTROL_MACHINE, VIEW_CUSTOMER_DASHBOARD, VIEW_DIAGNOSTICS}),
+    CUSTOMER_ADMIN: frozenset({VIEW_CUSTOMER_DASHBOARD, MANAGE_COMPANY_USERS}),
+    CUSTOMER_VIEWER: frozenset({VIEW_CUSTOMER_DASHBOARD}),
+}
+
+# Role used by the Remote Machine Control service for its own checks.
+_RMC_ROLE = {SUPER_ADMIN: "admin", OPERATOR: "operator"}
+
+MIN_PASSWORD_LENGTH = 10
+_hasher = PasswordHasher()
+_DUMMY_HASH = _hasher.hash("timing-equaliser-not-a-password")
+
+
+# ---------------------------------------------------------------------------
+# Passwords
+# ---------------------------------------------------------------------------
+
+def validate_password(password: str) -> None:
+    if len(password or "") < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters")
+
+
+def hash_password(password: str) -> str:
+    validate_password(password)
+    return _hasher.hash(password)
+
+
+def verify_password(password_hash: str | None, password: str) -> bool:
+    try:
+        return _hasher.verify(password_hash or _DUMMY_HASH, password or "") and password_hash is not None
+    except (VerifyMismatchError, VerificationError, InvalidHashError):
+        return False
+
+
+def validate_role(role: str, company_id: int | None) -> None:
+    if role not in ROLES:
+        raise ValueError(f"Unknown role {role!r}; use one of {', '.join(ROLES)}")
+    if role in CUSTOMER_ROLES and company_id is None:
+        raise ValueError("Customer roles need a company")
+    if role in INTERNAL_ROLES and company_id is not None:
+        raise ValueError("Internal roles (super_admin, operator) are not tied to a company")
+
+
+# ---------------------------------------------------------------------------
+# Current user
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class CurrentUser:
+    user_id: int
+    username: str
+    role: str
+    company_id: int | None
+    display_name: str | None = None
+    token_hash: str | None = None
+
+    @property
+    def permissions(self) -> frozenset[str]:
+        return PERMISSIONS.get(self.role, frozenset())
+
+    def has(self, permission: str) -> bool:
+        return permission in self.permissions
+
+    @property
+    def is_internal(self) -> bool:
+        return self.role in INTERNAL_ROLES
+
+    @property
+    def rmc_role(self) -> str:
+        return _RMC_ROLE.get(self.role, "viewer")
+
+    def allowed_device_ids(self) -> list[str] | None:
+        """None means every machine (internal staff)."""
+        if self.is_internal:
+            return None
+        if self.company_id is None:
+            return []
+        return db.company_device_ids(self.company_id)
+
+    def can_access_device(self, device_id: str) -> bool:
+        allowed = self.allowed_device_ids()
+        return allowed is None or device_id in allowed
+
+    def public(self) -> dict:
+        return {
+            "user_id": self.user_id,
+            "username": self.username,
+            "display_name": self.display_name or self.username,
+            "role": self.role,
+            "company_id": self.company_id,
+            "permissions": sorted(self.permissions),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Sessions
+# ---------------------------------------------------------------------------
+
+def _hours(name: str, default: float) -> float:
+    try:
+        return max(0.1, float(os.getenv(name, default)))
+    except ValueError:
+        return default
+
+
+def session_idle_seconds() -> int:
+    return int(_hours("SESSION_IDLE_HOURS", 12) * 3600)
+
+
+def session_absolute_seconds() -> int:
+    return int(_hours("SESSION_ABSOLUTE_HOURS", 24 * 7) * 3600)
+
+
+_CACHE_TTL_S = 10.0
+_TOUCH_EVERY_S = 60.0
+_session_cache: dict[str, tuple[float, CurrentUser]] = {}
+_session_cache_lock = threading.Lock()
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _parse(value: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except ValueError:
+        return None
+
+
+def create_login_session(user: dict, client_ip: str | None, user_agent: str | None) -> str:
+    token = secrets.token_urlsafe(32)
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=session_idle_seconds())
+    db.create_login_session(_token_hash(token), int(user["user_id"]), expires_at.isoformat(),
+                            client_ip, user_agent)
+    return token
+
+
+def end_login_session(token: str | None) -> None:
+    if not token:
+        return
+    token_hash = _token_hash(token)
+    db.revoke_login_session(token_hash)
+    with _session_cache_lock:
+        _session_cache.pop(token_hash, None)
+
+
+def forget_user_sessions(user_id: int) -> None:
+    """Revoke every session of a user (password change, deactivation, role change)."""
+    db.revoke_user_sessions(user_id)
+    with _session_cache_lock:
+        for key in [k for k, (_, u) in _session_cache.items() if u.user_id == user_id]:
+            _session_cache.pop(key, None)
+
+
+def clear_session_cache() -> None:
+    with _session_cache_lock:
+        _session_cache.clear()
+
+
+def authenticate_token(token: str | None) -> CurrentUser | None:
+    """Resolve a session cookie to its user, or None when invalid/expired/revoked."""
+    if not token or len(token) > 200:
+        return None
+    token_hash = _token_hash(token)
+    now_mono = time.monotonic()
+    with _session_cache_lock:
+        cached = _session_cache.get(token_hash)
+        if cached and now_mono - cached[0] < _CACHE_TTL_S:
+            return cached[1]
+
+    row = db.get_login_session(token_hash)
+    now = datetime.now(timezone.utc)
+    if (
+        row is None
+        or row.get("revoked_at")
+        or not row.get("is_active")
+        or (expires := _parse(row.get("expires_at"))) is None
+        or expires <= now
+        or (created := _parse(row.get("created_at"))) is None
+        or (now - created).total_seconds() > session_absolute_seconds()
+    ):
+        with _session_cache_lock:
+            _session_cache.pop(token_hash, None)
+        return None
+
+    last_seen = _parse(row.get("last_seen_at"))
+    if last_seen is None or (now - last_seen).total_seconds() > _TOUCH_EVERY_S:
+        # Sliding idle timeout, written at most once a minute per session.
+        db.touch_login_session(token_hash, now.isoformat(),
+                               (now + timedelta(seconds=session_idle_seconds())).isoformat())
+
+    user = CurrentUser(
+        user_id=int(row["user_id"]),
+        username=row["username"],
+        role=row["role"],
+        company_id=row.get("company_id"),
+        display_name=row.get("display_name"),
+        token_hash=token_hash,
+    )
+    with _session_cache_lock:
+        _session_cache[token_hash] = (now_mono, user)
+    return user
+
+
+# ---------------------------------------------------------------------------
+# FastAPI dependencies
+# ---------------------------------------------------------------------------
+
+AUTH_COOKIE_NAME = "ufam_auth"
+
+
+def user_from_request(request: Request) -> CurrentUser | None:
+    return authenticate_token(request.cookies.get(AUTH_COOKIE_NAME))
+
+
+def current_user(request: Request) -> CurrentUser:
+    user = user_from_request(request)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+    return user
+
+
+def require_permission(*permissions: str):
+    """Dependency: the user must hold at least one of *permissions*."""
+
+    def dependency(request: Request) -> CurrentUser:
+        user = current_user(request)
+        if not any(user.has(p) for p in permissions):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed for your role")
+        return user
+
+    return dependency
+
+
+def require_device_access(user: CurrentUser, device_id: str) -> None:
+    if not user.can_access_device(device_id):
+        # 404, not 403: do not reveal that another company's machine exists.
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown device")

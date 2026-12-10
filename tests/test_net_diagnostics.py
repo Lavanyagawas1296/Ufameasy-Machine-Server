@@ -14,7 +14,7 @@ from fastapi.responses import Response
 from starlette.requests import Request
 
 from server import db, mqtt_client, routes
-from server.auth import AUTH_COOKIE_NAME, create_access_token
+from auth_helpers import AUTH_COOKIE_NAME, create_access_token
 from server.main import app, network_diagnostics_middleware, speedtest
 from server.rmc_auth import Principal
 

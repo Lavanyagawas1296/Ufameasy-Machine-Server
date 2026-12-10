@@ -892,3 +892,165 @@ def insert_telemetry_events(events: list[dict], device_id: str | None = None) ->
     finally:
         conn.close()
     return accepted, last_id
+
+
+# ---------------------------------------------------------------------------
+# Users, login sessions, audit log (RBAC)
+# ---------------------------------------------------------------------------
+
+_USER_COLUMNS = (
+    "user_id, username, display_name, role, company_id, is_active, created_at, updated_at, last_login_at"
+)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def count_users() -> int:
+    with connection() as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+
+
+def create_user(username: str, password_hash: str, role: str, company_id: int | None = None,
+                display_name: str | None = None) -> int:
+    now = _now_iso()
+    with transaction() as conn:
+        conn.execute(
+            """INSERT INTO users (username, username_key, display_name, password_hash, role, company_id,
+                                  is_active, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)""",
+            (username, username.casefold(), display_name, password_hash, role, company_id, now, now),
+        )
+        return int(conn.execute(
+            "SELECT user_id FROM users WHERE username_key = ?", (username.casefold(),)
+        ).fetchone()[0])
+
+
+def get_user_with_hash(username: str) -> dict | None:
+    with connection() as conn:
+        row = conn.execute(
+            f"SELECT {_USER_COLUMNS}, password_hash FROM users WHERE username_key = ?",
+            (username.casefold(),),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def get_user(user_id: int) -> dict | None:
+    with connection() as conn:
+        row = conn.execute(f"SELECT {_USER_COLUMNS} FROM users WHERE user_id = ?", (user_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_users(company_id: int | None = None) -> list[dict]:
+    sql = f"SELECT {_USER_COLUMNS} FROM users"
+    params: tuple = ()
+    if company_id is not None:
+        sql += " WHERE company_id = ?"
+        params = (company_id,)
+    with connection() as conn:
+        return [dict(r) for r in conn.execute(sql + " ORDER BY username_key", params).fetchall()]
+
+
+def update_user(user_id: int, **fields) -> bool:
+    allowed = {"display_name", "password_hash", "role", "company_id", "is_active", "last_login_at"}
+    fields = {k: v for k, v in fields.items() if k in allowed}
+    if not fields:
+        return False
+    if "is_active" in fields:
+        fields["is_active"] = 1 if fields["is_active"] else 0
+    assignments = ", ".join(f"{name} = ?" for name in fields)
+    with transaction() as conn:
+        changed = conn.execute(
+            f"UPDATE users SET {assignments}, updated_at = ? WHERE user_id = ?",
+            (*fields.values(), _now_iso(), user_id),
+        ).rowcount
+    return bool(changed)
+
+
+def create_login_session(token_hash: str, user_id: int, expires_at: str,
+                         client_ip: str | None, user_agent: str | None) -> None:
+    now = _now_iso()
+    with transaction() as conn:
+        conn.execute(
+            """INSERT INTO user_sessions (token_hash, user_id, created_at, last_seen_at, expires_at,
+                                          client_ip, user_agent)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (token_hash, user_id, now, now, expires_at, client_ip, (user_agent or "")[:300]),
+        )
+        conn.execute("UPDATE users SET last_login_at = ? WHERE user_id = ?", (now, user_id))
+
+
+def get_login_session(token_hash: str) -> dict | None:
+    """Session joined with its user (inactive users and revoked sessions included)."""
+    with connection() as conn:
+        row = conn.execute(
+            """SELECT s.token_hash, s.user_id, s.created_at, s.last_seen_at, s.expires_at, s.revoked_at,
+                      u.username, u.display_name, u.role, u.company_id, u.is_active
+               FROM user_sessions s JOIN users u ON u.user_id = s.user_id
+               WHERE s.token_hash = ?""",
+            (token_hash,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def touch_login_session(token_hash: str, last_seen_at: str, expires_at: str) -> None:
+    with transaction() as conn:
+        conn.execute(
+            "UPDATE user_sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
+            (last_seen_at, expires_at, token_hash),
+        )
+
+
+def revoke_login_session(token_hash: str) -> None:
+    with transaction() as conn:
+        conn.execute(
+            "UPDATE user_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
+            (_now_iso(), token_hash),
+        )
+
+
+def revoke_user_sessions(user_id: int) -> None:
+    with transaction() as conn:
+        conn.execute(
+            "UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+            (_now_iso(), user_id),
+        )
+
+
+def purge_expired_login_sessions(older_than_days: int = 30) -> None:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat()
+    with transaction() as conn:
+        conn.execute("DELETE FROM user_sessions WHERE expires_at < ?", (cutoff,))
+
+
+def add_audit(action: str, *, user_id: int | None = None, username: str | None = None,
+              target: str | None = None, detail: dict | str | None = None,
+              client_ip: str | None = None) -> None:
+    if isinstance(detail, dict):
+        detail = json.dumps(detail, sort_keys=True, default=str)
+    with transaction() as conn:
+        conn.execute(
+            """INSERT INTO audit_log (ts, user_id, username, action, target, detail, client_ip)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (_now_iso(), user_id, username, action, target, detail, client_ip),
+        )
+
+
+def list_audit(limit: int = 200) -> list[dict]:
+    with connection() as conn:
+        rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def company_device_ids(company_id: int) -> list[str]:
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT device_id FROM devices WHERE company_id = ? ORDER BY device_id", (company_id,)
+        ).fetchall()
+    return [r[0] for r in rows]
+
+
+def list_companies() -> list[dict]:
+    with connection() as conn:
+        return [dict(r) for r in conn.execute("SELECT * FROM companies ORDER BY name").fetchall()]

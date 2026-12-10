@@ -30,20 +30,25 @@ from server.customer_routes import router as customer_router
 from server.ws_manager import manager
 from server.db import init_db
 from server.db import insert_net_event, mark_rmc_inflight_unknown
-from server.rmc_auth import require_role, resolve_principal
 from server.rmc_service import rmc_service
+from server import db as server_db
+from server import security
+from server.security import (
+    CurrentUser,
+    VIEW_CUSTOMER_DASHBOARD,
+    VIEW_DIAGNOSTICS,
+    VIEW_MAIN_DASHBOARD,
+    user_from_request,
+)
 from server.auth import (
     AUTH_COOKIE_NAME,
     CONTROL_COOKIE_NAME,
-    TOKEN_LIFETIME_HOURS,
     ControlUnlockRequest,
     LoginRequest,
     clear_failed_control_unlocks,
     cookie_secure,
     control_password_matches,
-    create_access_token,
     create_control_token,
-    credentials_match,
     _unlock_failures,
     _unlock_failures_lock,
     failed_control_unlock_retry_after,
@@ -54,13 +59,6 @@ from server.auth import (
 
 
 logger = logging.getLogger(__name__)
-_KNOWN_DEFAULTS = {"admin", "password", "changeme", "replace-with-login-username", "replace-with-login-password"}
-
-
-def _validate_customer_credentials() -> None:
-    username, password = os.getenv("UFAM_USER", ""), os.getenv("UFAM_PASS", "")
-    if not username or not password or len(password) < 10 or username.casefold() in _KNOWN_DEFAULTS or password.casefold() in _KNOWN_DEFAULTS:
-        raise RuntimeError("CUSTOMER_MODE requires non-default UFAM_USER and a UFAM_PASS of at least 10 characters")
 
 
 @asynccontextmanager
@@ -82,22 +80,23 @@ async def lifespan(app: FastAPI):
         validate_jwt_secret()
     except RuntimeError as exc:
         raise RuntimeError("UFAM_JWT_SECRET must be set in .env or the environment") from exc
-    if CUSTOMER_MODE:
-        _validate_customer_credentials()
-        logger.info("Starting in customer mode")
     init_db()
     mark_rmc_inflight_unknown()
-    if CUSTOMER_MODE:
-        from server import customer_config, customer_stats
-        from server.db import ensure_telemetry_db
-        ensure_telemetry_db(customer_config.TELEMETRY_DB_PATH)
-        if customer_config.CUSTOMER_DEVICE_ID:
-            try:
-                customer_stats.seed_machine_status(customer_config.CUSTOMER_DEVICE_ID)
-            except customer_stats.CustomerDataError:
-                pass
+    server_db.purge_expired_login_sessions()
+    if server_db.count_users() == 0:
+        logger.warning(
+            "No user accounts exist yet. Create the first admin with: "
+            'python -m server.manage create-user --username "<name>" --role super_admin'
+        )
+    from server import customer_config, customer_stats
+    server_db.ensure_telemetry_db(customer_config.TELEMETRY_DB_PATH)
+    if customer_config.CUSTOMER_DEVICE_ID:
+        try:
+            customer_stats.seed_machine_status(customer_config.CUSTOMER_DEVICE_ID)
+        except customer_stats.CustomerDataError:
+            pass
     start_mqtt()
-    telemetry_task = asyncio.create_task(_customer_telemetry_notifications()) if CUSTOMER_MODE else None
+    telemetry_task = asyncio.create_task(_customer_telemetry_notifications())
     try:
         yield
     finally:
@@ -108,46 +107,61 @@ async def lifespan(app: FastAPI):
             except asyncio.CancelledError:
                 pass
 
-CUSTOMER_MODE = os.getenv("CUSTOMER_MODE", "0").lower() in {"1", "true", "yes", "on"}
-_docs_enabled = not CUSTOMER_MODE and os.getenv("UFAMEASY_DOCS") == "1"
+_docs_enabled = os.getenv("UFAMEASY_DOCS") == "1"
 
+# ---------------------------------------------------------------------------
+# Role-aware live updates
+# Internal staff (main dashboard) receive every MQTT broadcast.  Customer
+# connections receive only a summarised status for their own machine.
+# ---------------------------------------------------------------------------
 
 _raw_manager_broadcast = manager.broadcast
-_last_customer_ws_state: tuple[str | None, Any, Any] | None = None
+_last_customer_ws_state: dict[str, tuple[str | None, Any, Any]] = {}
 
 
-def _customer_ws_payload() -> dict[str, Any]:
-    from server import customer_config as config
+def _customer_ws_payload(device_id: str) -> dict[str, Any]:
     from server import customer_stats
 
-    return customer_stats.customer_ws_status(config.CUSTOMER_DEVICE_ID)
+    with customer_stats.device_scope(device_id):
+        return customer_stats.customer_ws_status(device_id)
 
 
 def _customer_state_key(payload: dict[str, Any]) -> tuple[str | None, Any, Any]:
     return (payload.get("device_id"), payload.get("status"), payload.get("loaded_file"))
 
 
-async def _customer_filtered_broadcast(data: dict) -> None:
-    global _last_customer_ws_state
-    if not CUSTOMER_MODE:
-        await _raw_manager_broadcast(data)
-        return
-    from server import customer_config as config
+def _is_internal_connection(meta: dict) -> bool:
+    return bool(meta.get("internal"))
 
+
+async def _push_customer_state(device_id: str, *, force: bool = False) -> None:
+    payload = await asyncio.to_thread(_customer_ws_payload, device_id)
+    state_key = _customer_state_key(payload)
+    if not force and _last_customer_ws_state.get(device_id) == state_key:
+        return
+    _last_customer_ws_state[device_id] = state_key
+    await _raw_manager_broadcast(payload, predicate=lambda meta: meta.get("customer_device") == device_id)
+
+
+async def _role_aware_broadcast(data: dict, predicate=None) -> None:
+    if predicate is not None:
+        await _raw_manager_broadcast(data, predicate=predicate)
+        return
+    await _raw_manager_broadcast(data, predicate=_is_internal_connection)
     if not isinstance(data, dict):
+        return
+    customer_devices = manager.customer_devices()
+    if not customer_devices:
         return
     msg_type = data.get("type")
     device_id = data.get("device_id")
     if msg_type == "customer_telemetry_update":
-        if device_id is not None and device_id != config.CUSTOMER_DEVICE_ID:
-            return
-        payload = await asyncio.to_thread(_customer_ws_payload)
-        _last_customer_ws_state = _customer_state_key(payload)
-        await _raw_manager_broadcast(payload)
+        for target in ([device_id] if device_id else sorted(customer_devices)):
+            if target in customer_devices:
+                await _push_customer_state(target, force=True)
         return
-
-    # Immediately push live state transitions (e.g. Paused -> Running) for the customer device
-    # without leaking any other device or non-customer rmc/session payloads.
+    # Push live state transitions (e.g. Paused -> Running) for a customer's
+    # machine without leaking other machines or raw rmc/session payloads.
     is_state_change = (
         msg_type in {"rmc_state", "file_update"}
         or (
@@ -156,43 +170,39 @@ async def _customer_filtered_broadcast(data: dict) -> None:
             and ("execution_state" in data["data"] or "current_file" in data["data"])
         )
     )
-    if not is_state_change or not config.CUSTOMER_DEVICE_ID or device_id != config.CUSTOMER_DEVICE_ID:
-        return
-    payload = await asyncio.to_thread(_customer_ws_payload)
-    state_key = _customer_state_key(payload)
-    if state_key == _last_customer_ws_state:
-        return
-    _last_customer_ws_state = state_key
-    await _raw_manager_broadcast(payload)
+    if is_state_change and device_id in customer_devices:
+        await _push_customer_state(device_id)
 
 
-manager.broadcast = _customer_filtered_broadcast
+manager.broadcast = _role_aware_broadcast
 
 
 async def _customer_telemetry_notifications() -> None:
-    """Push a small signal whenever UFAMeasy appends a telemetry event or state changes."""
-    global _last_customer_ws_state
+    """Per customer machine: push when new telemetry arrives or the state changes."""
     from server import customer_stats
 
-    last_event_id: int | None = None
+    last_event_ids: dict[str, int | None] = {}
+
+    def latest_for(device_id: str) -> int | None:
+        with customer_stats.device_scope(device_id):
+            return customer_stats.latest_telemetry_event_id()
+
     while True:
-        try:
-            latest = await asyncio.to_thread(customer_stats.latest_telemetry_event_id)
-            if last_event_id is not None and latest is not None and latest > last_event_id:
-                await manager.broadcast({"type": "customer_telemetry_update"})
-            else:
-                payload = await asyncio.to_thread(_customer_ws_payload)
-                state_key = _customer_state_key(payload)
-                if _last_customer_ws_state is not None and state_key != _last_customer_ws_state:
-                    _last_customer_ws_state = state_key
-                    await _raw_manager_broadcast(payload)
-                elif _last_customer_ws_state is None:
-                    _last_customer_ws_state = state_key
-            if latest is not None:
-                last_event_id = latest
-        except Exception:
-            pass
+        for device_id in sorted(manager.customer_devices()):
+            try:
+                latest = await asyncio.to_thread(latest_for, device_id)
+                previous = last_event_ids.get(device_id)
+                if previous is not None and latest is not None and latest > previous:
+                    await _push_customer_state(device_id, force=True)
+                else:
+                    await _push_customer_state(device_id)
+                if latest is not None:
+                    last_event_ids[device_id] = latest
+            except Exception:
+                pass
         await asyncio.sleep(1)
+
+
 app = FastAPI(
     lifespan=lifespan,
     docs_url="/docs" if _docs_enabled else None,
@@ -204,8 +214,6 @@ app.mount(
     GZipMiddleware(StaticFiles(directory="customer_ui", html=True), minimum_size=501),
     name="customer-assets",
 )
-if not CUSTOMER_MODE:
-    app.mount("/customer", GZipMiddleware(StaticFiles(directory="customer_ui", html=True), minimum_size=501), name="customer")
 
 _CUSTOMER_CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -215,7 +223,7 @@ _PUBLIC_CUSTOMER_ASSETS = {"/customer-assets/login.css", "/customer-assets/login
 
 
 def _is_customer_path(path: str) -> bool:
-    return path == "/customer" or path.startswith("/customer/") or path.startswith("/customer-assets/")
+    return path.startswith("/customer-assets/")
 
 
 def _customer_is_https(request: Request) -> bool:
@@ -244,15 +252,12 @@ def _customer_static_headers(response: Response, request: Request) -> Response:
 
 @app.middleware("http")
 async def customer_static_middleware(request: Request, call_next):
-    if CUSTOMER_MODE and request.url.path in {"/customer", "/customer/"}:
-        return await call_next(request)
     if not _is_customer_path(request.url.path):
         return await call_next(request)
     if request.url.path in _PUBLIC_CUSTOMER_ASSETS:
         return _customer_static_headers(await call_next(request), request)
-    try:
-        require_auth(request.cookies.get(AUTH_COOKIE_NAME))
-    except HTTPException:
+    user = await asyncio.to_thread(user_from_request, request)
+    if user is None or not user.has(VIEW_CUSTOMER_DASHBOARD):
         response = _customer_static_headers(RedirectResponse("/login", status_code=303), request)
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -260,25 +265,17 @@ async def customer_static_middleware(request: Request, call_next):
 
 
 @app.middleware("http")
-async def customer_mode_middleware(request: Request, call_next):
-    if not CUSTOMER_MODE:
-        return await call_next(request)
+async def security_headers_middleware(request: Request, call_next):
     path = request.url.path
-    allowed = (
-        path in {"/", "/login", "/logout", "/health", "/customer", "/customer/", "/api/ingest/events"}
-        or path.startswith("/customer-assets/")
-        or path.startswith("/api/customer/")
-    )
-    if not allowed:
-        return Response(status_code=404, headers={"Cache-Control": "no-store"})
     response = await call_next(request)
     if "server" in response.headers:
         del response.headers["server"]
-    if path == "/login" or path.startswith("/api/customer/"):
+    if path == "/login" or path.startswith("/api/customer/") or path.startswith("/api/admin/"):
         response.headers["Cache-Control"] = "no-store"
-        response.headers["Content-Security-Policy"] = _CUSTOMER_CSP
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
+    if path == "/login" or path.startswith("/api/customer/"):
+        response.headers["Content-Security-Policy"] = _CUSTOMER_CSP
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     if _customer_is_https(request):
         response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
@@ -320,18 +317,37 @@ async def network_diagnostics_middleware(request: Request, call_next):
     return response
 
 @app.get("/")
-def root(request: Request):
-    """
-    Return the machine parameter UI.
+def root(request: Request, view: str | None = None):
+    """Serve the dashboard for the user's role (main for staff, customer for customers)."""
+    user = user_from_request(request)
+    if user is None:
+        response = RedirectResponse("/login", status_code=303)
+    elif user.has(VIEW_MAIN_DASHBOARD) and view != "customer":
+        response = _html_page("ui/index.html")
+    elif user.has(VIEW_CUSTOMER_DASHBOARD):
+        response = _customer_static_headers(_html_page("customer_ui/index.html"), request)
+    else:
+        response = Response("Your account has no dashboard access.", status_code=403)
+    # "/" is a different page per user: browsers must never reuse a cached copy
+    # (otherwise a customer could be shown the staff dashboard after re-login).
+    _no_store(response)
+    return response
 
-    Returns:
-        HTML file response for the browser UI.
-    """
-    try:
-        require_auth(request.cookies.get(AUTH_COOKIE_NAME))
-    except HTTPException:
-        return RedirectResponse("/login", status_code=303)
-    return FileResponse("customer_ui/index.html" if CUSTOMER_MODE else "ui/index.html")
+
+def _html_page(path: str) -> Response:
+    # Sent as plain HTML (no ETag/Last-Modified) so it can never be revalidated from cache.
+    return Response(Path(path).read_bytes(), media_type="text/html; charset=utf-8")
+
+
+def _no_store(response: Response) -> Response:
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Vary"] = "Cookie"
+    return response
+
+
+@app.get("/api/me")
+def me(user: CurrentUser = Depends(security.current_user)):
+    return user.public()
 
 
 @app.get("/health")
@@ -342,19 +358,16 @@ def customer_health():
 @app.get("/customer", include_in_schema=False)
 @app.get("/customer/", include_in_schema=False)
 def customer_redirect():
-    return RedirectResponse("/" if CUSTOMER_MODE else "/customer/", status_code=301)
+    return RedirectResponse("/?view=customer", status_code=303)
 
 
 @app.get("/diagnostics")
-def diagnostics_page(request: Request, authorization: str | None = Header(default=None)):
-    # Same as "/": cookie session first (browser -> /login), then the RMC role check.
-    # authorization must be a Header; a bare resolve_principal dependency made it a
-    # required query parameter (422).
-    try:
-        require_auth(request.cookies.get(AUTH_COOKIE_NAME))
-    except HTTPException:
+def diagnostics_page(request: Request):
+    user = user_from_request(request)
+    if user is None:
         return RedirectResponse("/login", status_code=303)
-    require_role(resolve_principal(authorization), "operator", "admin")
+    if not user.has(VIEW_DIAGNOSTICS):
+        raise HTTPException(status_code=403, detail="Not allowed for your role")
     return FileResponse("ui/network.html")
 
 
@@ -375,8 +388,8 @@ def speedtest(kb: int = Query(default=256, ge=1)):
 
 
 @app.get("/login")
-def login_page():
-    return FileResponse("customer_ui/login.html" if CUSTOMER_MODE else "ui/login.html")
+def login_page(request: Request):
+    return _no_store(_customer_static_headers(_html_page("customer_ui/login.html"), request))
 
 
 _LOGIN_LIMIT_KEY = "\0login"  # cannot collide with a real username
@@ -396,10 +409,14 @@ def login(credentials: LoginRequest, request: Request):
                 detail="Invalid username or password",
                 headers={"Retry-After": "600"},
             )
-    if not credentials_match(credentials.username, credentials.password):
+    account = server_db.get_user_with_hash(credentials.username)
+    valid = security.verify_password(account["password_hash"] if account else None, credentials.password)
+    if not valid or not account or not account.get("is_active"):
         failed_control_unlock_retry_after(_LOGIN_LIMIT_KEY, client_ip, window_seconds=600)
         retry_after = failed_control_unlock_retry_after(username_key, client_ip, window_seconds=600)
         logger.warning("Failed login attempt for username=%r ip=%s", credentials.username, client_ip)
+        server_db.add_audit("login_failed", username=credentials.username[:100], client_ip=client_ip,
+                            detail="inactive account" if valid and account else None)
         if retry_after is not None:
             raise HTTPException(
                 status_code=429,
@@ -409,13 +426,15 @@ def login(credentials: LoginRequest, request: Request):
         raise HTTPException(status_code=401, detail="Invalid username or password")
     clear_failed_control_unlocks(_LOGIN_LIMIT_KEY, client_ip)
     clear_failed_control_unlocks(username_key, client_ip)
-    response = JSONResponse({"authenticated": True})
+    token = security.create_login_session(account, client_ip, request.headers.get("user-agent"))
+    server_db.add_audit("login", user_id=account["user_id"], username=account["username"], client_ip=client_ip)
+    response = JSONResponse({"authenticated": True, "role": account["role"], "redirect": "/"})
     response.set_cookie(
         key=AUTH_COOKIE_NAME,
-        value=create_access_token(credentials.username),
-        max_age=TOKEN_LIFETIME_HOURS * 60 * 60,
+        value=token,
+        max_age=security.session_absolute_seconds(),
         httponly=True,
-        samesite="strict" if CUSTOMER_MODE else "lax",
+        samesite="lax",
         secure=_customer_is_https(request) or cookie_secure(),
         path="/",
     )
@@ -423,24 +442,23 @@ def login(credentials: LoginRequest, request: Request):
 
 
 @app.post("/logout")
+@app.post("/customer/logout", include_in_schema=False)
 def logout(
     request: Request,
-    username: str = Depends(require_auth),
     client_id: str | None = Header(default=None, alias="X-Client-Id"),
 ):
-    if client_id:
-        rmc_service.release_locks_for_owner(username, client_id)
-    response = Response(status_code=204)
-    response.delete_cookie(
-        key=AUTH_COOKIE_NAME,
-        httponly=True,
-        samesite="strict",
-        secure=_customer_is_https(request) or cookie_secure(),
-        path="/",
-    )
-    if CUSTOMER_MODE:
-        response = RedirectResponse("/login", status_code=303)
-        response.delete_cookie(key=AUTH_COOKIE_NAME, httponly=True, samesite="strict", secure=_customer_is_https(request) or cookie_secure(), path="/")
+    user = user_from_request(request)
+    if user is not None:
+        if client_id:
+            rmc_service.release_locks_for_owner(user.username, client_id)
+        security.end_login_session(request.cookies.get(AUTH_COOKIE_NAME))
+        server_db.add_audit("logout", user_id=user.user_id, username=user.username, client_ip=_client_ip(request))
+    secure = _customer_is_https(request) or cookie_secure()
+    # HTML form posts (customer dashboard) get a redirect; fetch() callers get 204.
+    is_form = "form" in request.headers.get("content-type", "")
+    response = RedirectResponse("/login", status_code=303) if is_form else Response(status_code=204)
+    response.delete_cookie(key=AUTH_COOKIE_NAME, httponly=True, samesite="lax", secure=secure, path="/")
+    response.delete_cookie(key=CONTROL_COOKIE_NAME, httponly=True, samesite="strict", secure=secure, path="/")
     return response
 
 
@@ -452,12 +470,14 @@ def _client_ip(request: Request) -> str:
 def unlock_control(
     credentials: ControlUnlockRequest,
     request: Request,
-    username: str = Depends(require_auth),
+    user: CurrentUser = Depends(security.require_permission(security.CONTROL_MACHINE)),
 ):
+    username = user.username
     client_ip = _client_ip(request)
     if not control_password_matches(credentials.password):
         retry_after = failed_control_unlock_retry_after(username, client_ip)
         logger.warning("Failed control unlock for username=%r ip=%s", username, client_ip)
+        server_db.add_audit("control_unlock_failed", username=username, client_ip=client_ip)
         if retry_after is not None:
             raise HTTPException(
                 status_code=429,
@@ -466,6 +486,7 @@ def unlock_control(
             )
         raise HTTPException(status_code=403, detail="Invalid control password")
     clear_failed_control_unlocks(username, client_ip)
+    server_db.add_audit("control_unlock", username=username, client_ip=client_ip)
     token, expires_at = create_control_token(username)
     response = JSONResponse({"unlocked": True, "expires_at": expires_at})
     response.set_cookie(
@@ -525,15 +546,27 @@ async def websocket_endpoint(websocket: WebSocket):
     from server.mqtt_client import active_sessions_snapshot
     from server.db import get_session_by_id
     import json, asyncio
-    try:
-        require_auth(websocket.cookies.get(AUTH_COOKIE_NAME))
-    except HTTPException:
+    user = await asyncio.to_thread(security.authenticate_token, websocket.cookies.get(AUTH_COOKIE_NAME))
+    if user is None or not _websocket_origin_allowed(websocket):
         await websocket.close(code=1008)
         return
-    if not _websocket_origin_allowed(websocket):
-        await websocket.close(code=1008)
-        return
-    await manager.connect(websocket)
+    customer_view = (
+        not user.has(VIEW_MAIN_DASHBOARD) or websocket.query_params.get("view") == "customer"
+    )
+    if customer_view:
+        if not user.has(VIEW_CUSTOMER_DASHBOARD):
+            await websocket.close(code=1008)
+            return
+        from server.customer_routes import resolve_customer_device
+
+        customer_device = await asyncio.to_thread(
+            resolve_customer_device, user, websocket.query_params.get("device_id")
+        )
+        meta = {"user": user.username, "customer_device": customer_device}
+    else:
+        customer_device = None
+        meta = {"user": user.username, "internal": True}
+    await manager.connect(websocket, meta)
     connected_at = time.monotonic()
     _record_net_event(
         kind="ws_connect",
@@ -542,9 +575,11 @@ async def websocket_endpoint(websocket: WebSocket):
     )
     await asyncio.sleep(0.1)
     try:
-        if CUSTOMER_MODE:
-            payload = await asyncio.to_thread(_customer_ws_payload)
-            await websocket.send_text(json.dumps(payload))
+        if customer_view:
+            if customer_device:
+                payload = await asyncio.to_thread(_customer_ws_payload, customer_device)
+                _last_customer_ws_state[customer_device] = _customer_state_key(payload)
+                await websocket.send_text(json.dumps(payload))
         else:
             sessions_data = {}
             live_runtime = {}
@@ -597,8 +632,9 @@ async def websocket_endpoint(websocket: WebSocket):
             value=time.monotonic() - connected_at,
         )
 
-if not CUSTOMER_MODE:
-    app.include_router(router)
+app.include_router(router)
 app.include_router(customer_router)
+from server.admin_routes import router as admin_router
+app.include_router(admin_router)
 from server.ingest_routes import ingest_router
 app.include_router(ingest_router)

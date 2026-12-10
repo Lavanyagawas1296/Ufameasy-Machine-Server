@@ -7,11 +7,22 @@
         Create a company and site (if missing) and assign a machine to it.
 
     python -m server.manage list-devices
+
+    python -m server.manage create-user --username "Unnati 5d" --role super_admin
+    python -m server.manage create-user --username pgp_viewer --role customer_viewer --company "PGP Glass"
+        Roles: super_admin, operator, customer_admin, customer_viewer.
+        The password is asked for (never pass it on the command line).
+
+    python -m server.manage set-password --username "Unnati 5d"
+    python -m server.manage deactivate-user --username pgp_viewer
+    python -m server.manage activate-user --username pgp_viewer
+    python -m server.manage list-users
 """
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import sys
 from pathlib import Path
 
@@ -49,6 +60,88 @@ def _cmd_list_devices(_args) -> int:
     return 0
 
 
+def _ask_password() -> str:
+    from server import security
+
+    while True:
+        first = getpass.getpass("Password (min %d characters): " % security.MIN_PASSWORD_LENGTH)
+        try:
+            security.validate_password(first)
+        except ValueError as exc:
+            print(exc)
+            continue
+        if getpass.getpass("Repeat password: ") != first:
+            print("Passwords do not match.")
+            continue
+        return first
+
+
+def _company_id(name: str | None) -> int | None:
+    if not name:
+        return None
+    for company in db.list_companies():
+        if company["name"].casefold() == name.casefold():
+            return int(company["company_id"])
+    raise SystemExit(f"Company {name!r} not found. Create it with: seed-tenant --company {name!r}")
+
+
+def _cmd_create_user(args) -> int:
+    from server import security
+
+    db.init_db()
+    company_id = _company_id(args.company)
+    try:
+        security.validate_role(args.role, company_id)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    if db.get_user_with_hash(args.username):
+        raise SystemExit(f"User {args.username!r} already exists.")
+    user_id = db.create_user(args.username, security.hash_password(_ask_password()), args.role,
+                             company_id, args.display_name)
+    db.add_audit("user_created", username="cli", target=args.username,
+                 detail={"role": args.role, "company_id": company_id})
+    print(f"Created {args.role} {args.username!r} (id {user_id}).")
+    return 0
+
+
+def _find_user(username: str) -> dict:
+    user = db.get_user_with_hash(username)
+    if user is None:
+        raise SystemExit(f"User {username!r} not found.")
+    return user
+
+
+def _cmd_set_password(args) -> int:
+    from server import security
+
+    user = _find_user(args.username)
+    db.update_user(user["user_id"], password_hash=security.hash_password(_ask_password()))
+    security.forget_user_sessions(user["user_id"])
+    db.add_audit("user_changed", username="cli", target=user["username"], detail={"password_reset": True})
+    print("Password changed; existing sessions were signed out.")
+    return 0
+
+
+def _set_active(args, active: bool) -> int:
+    from server import security
+
+    user = _find_user(args.username)
+    db.update_user(user["user_id"], is_active=active)
+    if not active:
+        security.forget_user_sessions(user["user_id"])
+    db.add_audit("user_changed", username="cli", target=user["username"], detail={"is_active": active})
+    print(f"{user['username']!r} is now {'active' if active else 'deactivated'}.")
+    return 0
+
+
+def _cmd_list_users(_args) -> int:
+    companies = {c["company_id"]: c["name"] for c in db.list_companies()}
+    for user in db.list_users():
+        print(f"{user['username']:<24} {user['role']:<16} company={companies.get(user['company_id'], '-'):<16} "
+              f"active={bool(user['is_active'])} last_login={user.get('last_login_at') or '-'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m server.manage", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -60,6 +153,20 @@ def main(argv: list[str] | None = None) -> int:
     seed.add_argument("--device", action="append", help="device id (repeatable)")
     seed.set_defaults(func=_cmd_seed_tenant)
     sub.add_parser("list-devices").set_defaults(func=_cmd_list_devices)
+    create = sub.add_parser("create-user")
+    create.add_argument("--username", required=True)
+    create.add_argument("--role", required=True,
+                        choices=["super_admin", "operator", "customer_admin", "customer_viewer"])
+    create.add_argument("--company", help="company name (customer roles only)")
+    create.add_argument("--display-name")
+    create.set_defaults(func=_cmd_create_user)
+    for name, func in (("set-password", _cmd_set_password),
+                       ("deactivate-user", lambda a: _set_active(a, False)),
+                       ("activate-user", lambda a: _set_active(a, True))):
+        cmd = sub.add_parser(name)
+        cmd.add_argument("--username", required=True)
+        cmd.set_defaults(func=func)
+    sub.add_parser("list-users").set_defaults(func=_cmd_list_users)
     args = parser.parse_args(argv)
     return args.func(args)
 

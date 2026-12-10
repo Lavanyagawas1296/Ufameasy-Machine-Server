@@ -65,6 +65,58 @@ devices = Table(
 )
 
 # ---------------------------------------------------------------------------
+# Users, login sessions and audit trail (RBAC)
+# Roles: super_admin, operator (internal staff, all machines);
+#        customer_admin, customer_viewer (one company's machines only).
+# ---------------------------------------------------------------------------
+
+users = Table(
+    "users",
+    metadata,
+    Column("user_id", Integer, primary_key=True, autoincrement=True),
+    Column("username", Text, nullable=False),
+    # lower-cased username; logins are case-insensitive
+    Column("username_key", Text, nullable=False, unique=True),
+    Column("display_name", Text),
+    Column("password_hash", Text, nullable=False),
+    Column("role", Text, nullable=False),
+    Column("company_id", Integer, ForeignKey("companies.company_id"), nullable=True),
+    Column("is_active", Integer, nullable=False, server_default=text("1")),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+    Column("last_login_at", Text),
+)
+
+user_sessions = Table(
+    "user_sessions",
+    metadata,
+    # SHA-256 of the cookie token; the token itself is never stored.
+    Column("token_hash", Text, primary_key=True),
+    Column("user_id", Integer, ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False),
+    Column("created_at", Text, nullable=False),
+    Column("last_seen_at", Text, nullable=False),
+    Column("expires_at", Text, nullable=False),
+    Column("client_ip", Text),
+    Column("user_agent", Text),
+    Column("revoked_at", Text),
+    Index("idx_user_sessions_user", "user_id"),
+)
+
+audit_log = Table(
+    "audit_log",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("ts", Text, nullable=False),
+    Column("user_id", Integer),
+    Column("username", Text),
+    Column("action", Text, nullable=False),
+    Column("target", Text),
+    Column("detail", Text),
+    Column("client_ip", Text),
+    Index("idx_audit_log_ts", "ts"),
+)
+
+# ---------------------------------------------------------------------------
 # Machine runs
 # ---------------------------------------------------------------------------
 

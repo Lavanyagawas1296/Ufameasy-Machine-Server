@@ -47,14 +47,20 @@ from server.auth import (
     require_auth,
     require_control,
 )
-from server.rmc_auth import Principal, require_role, resolve_principal
+from server.rmc_auth import Principal, require_role
 from server.rmc_service import rmc_service
+from server.security import VIEW_MAIN_DASHBOARD, current_user, require_permission
 
 router = APIRouter()
 
+# Every main-dashboard route requires an internal role (super_admin/operator).
+# The signed machine download route below deliberately does not.
+_main_dashboard = require_permission(VIEW_MAIN_DASHBOARD)
 
-def _rmc_principal(authorization: str | None = Header(default=None)) -> Principal:
-    return resolve_principal(authorization)
+
+def _rmc_principal(request: Request) -> Principal:
+    user = current_user(request)
+    return Principal(user.username, user.rmc_role)
 
 REMOTE_LOG_PATH = "ufameasy_sys.csv"
 FTP_PORT = 2121
@@ -591,7 +597,7 @@ def _safe_download_filename(remote_path: str) -> str:
     filename = posixpath.basename(remote_path)
     return "".join(char if char.isalnum() or char in ".-_" else "_" for char in filename) or "recording"
 
-@router.get("/state", dependencies=[Depends(require_auth)])
+@router.get("/state", dependencies=[Depends(_main_dashboard)])
 def get_state(device_id: str):
     """
     Return all known machine parameters.
@@ -604,7 +610,7 @@ def get_state(device_id: str):
     return state.get_parameters(device_id)
 
 
-@router.get("/api/devices/{device_id}/overview", dependencies=[Depends(require_auth)])
+@router.get("/api/devices/{device_id}/overview", dependencies=[Depends(_main_dashboard)])
 def get_device_overview(device_id: str, window: str = Query(default="7d")):
     """Return host-local odometer and completed-job metrics for a device view."""
     if not device_id.strip():
@@ -618,7 +624,7 @@ def get_device_overview(device_id: str, window: str = Query(default="7d")):
         "jobs_run": _count_finished_jobs(None if db.using_postgres() else MACHINE_OVERVIEW_TELEMETRY_DB, interval),
     }
 
-@router.get("/parameter/{name}", dependencies=[Depends(require_auth)])
+@router.get("/parameter/{name}", dependencies=[Depends(_main_dashboard)])
 def get_parameter(name: str, device_id: str):
     """
     Return the latest value for a single machine parameter.
@@ -638,7 +644,7 @@ def get_parameter(name: str, device_id: str):
         "value": state.get_parameter(device_id, name)
     }
 
-@router.get("/ufameasy/parameter/{name}", dependencies=[Depends(require_auth)])
+@router.get("/ufameasy/parameter/{name}", dependencies=[Depends(_main_dashboard)])
 def get_ufameasy_parameter(name: str, device_id: str):
     """
     Return the latest value for a single ufameasy parameter.
@@ -789,7 +795,7 @@ def _insert_client_network_events(validated: list[tuple], client_ip: str, client
         )
 
 
-@router.get("/api/diagnostics/network", dependencies=[Depends(require_auth)])
+@router.get("/api/diagnostics/network", dependencies=[Depends(_main_dashboard)])
 def network_diagnostics(
     hours: int = Query(default=1),
     principal: Principal = Depends(_rmc_principal),
@@ -800,7 +806,7 @@ def network_diagnostics(
     return _network_summary(_diagnostic_events_since(hours))
 
 
-@router.get("/api/diagnostics/network.csv", dependencies=[Depends(require_auth)])
+@router.get("/api/diagnostics/network.csv", dependencies=[Depends(_main_dashboard)])
 def network_diagnostics_csv(
     hours: int = Query(default=1),
     principal: Principal = Depends(_rmc_principal),
@@ -820,7 +826,7 @@ def network_diagnostics_csv(
     )
 
 
-@router.post("/api/diagnostics/client-events", dependencies=[Depends(require_auth)])
+@router.post("/api/diagnostics/client-events", dependencies=[Depends(_main_dashboard)])
 async def save_client_network_events(
     request: Request,
     events: list = Body(...),
@@ -875,23 +881,23 @@ async def save_client_network_events(
     asyncio.create_task(asyncio.to_thread(_insert_client_network_events, validated, client_ip, client_id))
     return {"accepted": len(validated)}
 
-@router.get("/snapshots", dependencies=[Depends(require_auth)])
+@router.get("/snapshots", dependencies=[Depends(_main_dashboard)])
 def get_snapshots(device_id: str):
     if not device_id or device_id.strip() == "":
         return {"error": "invalid device_id"}
     return state.get_all_snapshots(device_id)
 
-@router.get("/devices", dependencies=[Depends(require_auth)])
+@router.get("/devices", dependencies=[Depends(_main_dashboard)])
 def get_devices():
     return db.list_devices()
 
 
-@router.get("/devices/{device_id}/sessions", dependencies=[Depends(require_auth)])
+@router.get("/devices/{device_id}/sessions", dependencies=[Depends(_main_dashboard)])
 def get_device_sessions(device_id: str):
     return get_sessions_by_device(device_id)
 
 
-@router.get("/api/media/devices/{device_id}/playback", dependencies=[Depends(require_auth)])
+@router.get("/api/media/devices/{device_id}/playback", dependencies=[Depends(_main_dashboard)])
 def get_media_playback(device_id: str, request: Request):
     """Return the MediaMTX playback endpoint for the selected machine (WebRTC, or HLS over https)."""
     try:
@@ -932,7 +938,7 @@ def _is_known_media_device(device_id: str) -> bool:
     return db.device_exists(device_id)
 
 
-@router.get("/api/media/devices/{device_id}/hls/{file:path}", dependencies=[Depends(require_auth)])
+@router.get("/api/media/devices/{device_id}/hls/{file:path}", dependencies=[Depends(_main_dashboard)])
 async def proxy_media_hls(device_id: str, file: str, request: Request):
     """Relay MediaMTX HLS (player page, playlists, segments) same-origin."""
     if not valid_hls_file(file):
@@ -955,13 +961,13 @@ async def proxy_media_hls(device_id: str, file: str, request: Request):
     return StreamingResponse(body, status_code=status, media_type=media_type, headers=headers)
 
 
-@router.get("/sessions/{session_id}/runtime", dependencies=[Depends(require_auth)])
+@router.get("/sessions/{session_id}/runtime", dependencies=[Depends(_main_dashboard)])
 def get_session_runtime(session_id: str):
     if not session_id or session_id.strip() == "":
         return {"error": "invalid session_id"}
     return get_runtime_latest(session_id)
 
-@router.delete("/sessions/{session_id}", dependencies=[Depends(require_auth)])
+@router.delete("/sessions/{session_id}", dependencies=[Depends(_main_dashboard)])
 def delete_session(session_id: str):
     if not session_id or session_id.strip() == "":
         return {"error": "invalid session_id"}
@@ -975,7 +981,7 @@ def _server_log_rows(limit: int | None = None) -> list[dict]:
     return rows
 
 
-@router.get("/logs/fetch", dependencies=[Depends(require_auth)])
+@router.get("/logs/fetch", dependencies=[Depends(_main_dashboard)])
 async def fetch_logs():
     loop = asyncio.get_running_loop()
     try:
@@ -991,7 +997,7 @@ async def fetch_logs():
         headers={"Content-Disposition": "attachment; filename=ufameasy_logs.csv"},
     )
 
-@router.get("/logs/view", dependencies=[Depends(require_auth)])
+@router.get("/logs/view", dependencies=[Depends(_main_dashboard)])
 async def view_logs(limit: int = 1000):
     limit = max(100, min(limit, 5000))
     loop = asyncio.get_running_loop()
@@ -1001,17 +1007,17 @@ async def view_logs(limit: int = 1000):
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return {"logs": rows}
 
-@router.get("/sessions", dependencies=[Depends(require_auth)])
+@router.get("/sessions", dependencies=[Depends(_main_dashboard)])
 def list_sessions(device_id: str | None = None):
     return db.list_sessions(device_id.strip() if device_id and device_id.strip() else None)
 
-@router.get("/sessions/{session_id}", dependencies=[Depends(require_auth)])
+@router.get("/sessions/{session_id}", dependencies=[Depends(_main_dashboard)])
 def get_session(session_id: str):
     if not session_id or session_id.strip() == "":
         return {"error": "invalid session_id"}
     return db.get_session_by_id(session_id) or {"error": "not found"}
 
-@router.get("/sessions/{session_id}/replay", dependencies=[Depends(require_auth)])
+@router.get("/sessions/{session_id}/replay", dependencies=[Depends(_main_dashboard)])
 def get_session_replay(session_id: str):
     if not session_id or session_id.strip() == "":
         return {"error": "invalid session_id"}
@@ -1050,12 +1056,12 @@ def get_session_replay(session_id: str):
 # Remote Machine Control API
 # ---------------------------------------------------------------------------
 
-@router.get("/api/rmc/config", dependencies=[Depends(require_auth)])
+@router.get("/api/rmc/config", dependencies=[Depends(_main_dashboard)])
 def get_rmc_config():
     return {"state_fresh_s": rmc_service.fresh_s}
 
 
-@router.post("/api/devices/{device_id}/commands", dependencies=[Depends(require_auth)])
+@router.post("/api/devices/{device_id}/commands", dependencies=[Depends(_main_dashboard)])
 def issue_rmc_command(
     device_id: str,
     request: Request,
@@ -1073,12 +1079,15 @@ def issue_rmc_command(
         control_session = require_control(request.cookies.get(CONTROL_COOKIE_NAME), username)
     base_url = str(request.base_url).rstrip("/")
     result = rmc_service.issue_command(device_id, body, principal.name, client_id, operator_name, request_base_url=base_url)
+    db.add_audit("machine_command", username=principal.name, target=device_id,
+                 detail={"action": body.get("action"), "cmd_id": result.get("cmd_id"), "operator": operator_name},
+                 client_ip=request.client.host if request.client else None)
     if control_session:
         result["control_expires_at"] = refresh_control_cookie(response, control_session)
     return result
 
 
-@router.get("/api/devices/{device_id}/commands/{cmd_id}", dependencies=[Depends(require_auth)])
+@router.get("/api/devices/{device_id}/commands/{cmd_id}", dependencies=[Depends(_main_dashboard)])
 def get_rmc_command(device_id: str, cmd_id: str, principal: Principal = Depends(_rmc_principal)):
     command = db.get_rmc_command(cmd_id)
     if command is None or command["device_id"] != device_id:
@@ -1086,12 +1095,12 @@ def get_rmc_command(device_id: str, cmd_id: str, principal: Principal = Depends(
     return command
 
 
-@router.get("/api/devices/{device_id}/commands", dependencies=[Depends(require_auth)])
+@router.get("/api/devices/{device_id}/commands", dependencies=[Depends(_main_dashboard)])
 def list_rmc_commands(device_id: str, limit: int = 50, principal: Principal = Depends(_rmc_principal)):
     return db.list_rmc_commands(device_id, max(1, min(limit, 100)))
 
 
-@router.post("/api/devices/{device_id}/lock", dependencies=[Depends(require_auth)])
+@router.post("/api/devices/{device_id}/lock", dependencies=[Depends(_main_dashboard)])
 def acquire_rmc_lock(
     device_id: str,
     request: Request,
@@ -1112,7 +1121,7 @@ def acquire_rmc_lock(
     return result
 
 
-@router.delete("/api/devices/{device_id}/lock", dependencies=[Depends(require_auth)])
+@router.delete("/api/devices/{device_id}/lock", dependencies=[Depends(_main_dashboard)])
 def release_rmc_lock(device_id: str, override: bool = False, client_id: str = Header(..., alias="X-Client-Id"), principal: Principal = Depends(_rmc_principal)):
     require_role(principal, "operator", "admin")
     if override:
@@ -1120,7 +1129,7 @@ def release_rmc_lock(device_id: str, override: bool = False, client_id: str = He
     return rmc_service.release_lock(device_id, principal.name, client_id, admin_override=override)
 
 
-@router.post("/api/devices/{device_id}/lock/request-release", dependencies=[Depends(require_auth)])
+@router.post("/api/devices/{device_id}/lock/request-release", dependencies=[Depends(_main_dashboard)])
 def request_rmc_lock_release(
     device_id: str,
     operator_name: str = Header(..., alias="X-Operator-Name"),
@@ -1130,7 +1139,7 @@ def request_rmc_lock_release(
     return rmc_service.request_release(device_id, principal.name, operator_name)
 
 
-@router.post("/api/devices/{device_id}/lock/heartbeat", dependencies=[Depends(require_auth)])
+@router.post("/api/devices/{device_id}/lock/heartbeat", dependencies=[Depends(_main_dashboard)])
 def touch_rmc_lock(
     device_id: str,
     request: Request,
@@ -1147,7 +1156,7 @@ def touch_rmc_lock(
     return result
 
 
-@router.get("/api/devices/{device_id}/lock", dependencies=[Depends(require_auth)])
+@router.get("/api/devices/{device_id}/lock", dependencies=[Depends(_main_dashboard)])
 def get_rmc_lock(device_id: str, principal: Principal = Depends(_rmc_principal)):
     return rmc_service.get_lock(device_id) or {"device_id": device_id, "issued_by": None, "client_id": None, "operator_name": None}
 
@@ -1156,7 +1165,7 @@ def get_rmc_lock(device_id: str, principal: Principal = Depends(_rmc_principal))
 # RMC Server File Registry & Transfer Endpoints (Phase 6A)
 # ---------------------------------------------------------------------------
 
-@router.post("/api/rmc/files", dependencies=[Depends(require_auth)])
+@router.post("/api/rmc/files", dependencies=[Depends(_main_dashboard)])
 async def upload_rmc_file(
     request: Request,
     response: Response,
@@ -1171,12 +1180,12 @@ async def upload_rmc_file(
     return result
 
 
-@router.get("/api/rmc/files", dependencies=[Depends(require_auth)])
+@router.get("/api/rmc/files", dependencies=[Depends(_main_dashboard)])
 def list_rmc_files(principal: Principal = Depends(_rmc_principal)):
     return db.list_rmc_server_files()
 
 
-@router.delete("/api/rmc/files/{file_id}", dependencies=[Depends(require_auth)])
+@router.delete("/api/rmc/files/{file_id}", dependencies=[Depends(_main_dashboard)])
 def delete_rmc_file(file_id: str, principal: Principal = Depends(_rmc_principal)):
     require_role(principal, "operator", "admin")
     file_record = db.get_rmc_server_file(file_id)

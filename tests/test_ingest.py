@@ -97,9 +97,7 @@ class TestIngestEvents(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 413)
 
-    def test_real_app_customer_mode_allows_ingest_and_protects_overview(self) -> None:
-        saved_customer_mode = main.CUSTOMER_MODE
-        main.CUSTOMER_MODE = True
+    def test_real_app_allows_ingest_and_protects_overview(self) -> None:
         try:
             real_client = TestClient(main.app)
             ingest_resp = real_client.post(
@@ -113,4 +111,4 @@ class TestIngestEvents(unittest.TestCase):
             overview_resp = real_client.get("/api/customer/overview")
             self.assertEqual(overview_resp.status_code, 401)
         finally:
-            main.CUSTOMER_MODE = saved_customer_mode
+            pass

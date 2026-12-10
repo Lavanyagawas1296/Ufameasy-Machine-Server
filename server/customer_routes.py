@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import functools
 import gzip
 import hashlib
 import io
@@ -21,8 +22,8 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from server import customer_config as config
 from server import customer_report, customer_report_pdf, customer_stats
-from server.auth import AUTH_COOKIE_NAME, require_auth
-from server.rmc_auth import Principal, require_role, resolve_principal
+from server import db
+from server.security import VIEW_CUSTOMER_DASHBOARD, CurrentUser, user_from_request
 
 
 router = APIRouter(prefix="/api/customer", tags=["customer"])
@@ -43,20 +44,35 @@ def _generic_error(status_code: int, code: str) -> HTTPException:
     return HTTPException(status_code=status_code, detail=code)
 
 
-def _customer_principal(
-    request: Request, authorization: str | None = Header(default=None)
-) -> Principal:
-    try:
-        require_auth(request.cookies.get(AUTH_COOKIE_NAME))
-        if os.getenv("CUSTOMER_MODE", "0").lower() in {"1", "true", "yes", "on"}:
-            return Principal("customer", "viewer")
-        principal = resolve_principal(authorization)
-        require_role(principal, "viewer", "operator", "admin")
-        return principal
-    except HTTPException as exc:
-        if exc.status_code == 401:
-            raise _generic_error(401, "authentication_required") from None
-        raise _generic_error(403, "not_authorized") from None
+def _customer_user(request: Request) -> CurrentUser:
+    user = user_from_request(request)
+    if user is None:
+        raise _generic_error(401, "authentication_required")
+    if not user.has(VIEW_CUSTOMER_DASHBOARD):
+        raise _generic_error(403, "not_authorized")
+    return user
+
+
+def resolve_customer_device(user: CurrentUser, requested: str | None = None) -> str | None:
+    """The machine a customer-dashboard request is about.
+
+    Customers only ever get a machine of their own company; staff may pick any
+    machine with ?device_id= (default: UFAM_CUSTOMER_DEVICE_ID, else the first).
+    """
+    allowed = user.allowed_device_ids()
+    requested = (requested or "").strip() or None
+    if requested:
+        if allowed is not None and requested not in allowed:
+            raise _generic_error(404, "not_found")
+        if allowed is None and not db.device_exists(requested) and requested != config.CUSTOMER_DEVICE_ID:
+            raise _generic_error(404, "not_found")
+        return requested
+    if allowed is not None:
+        return allowed[0] if allowed else None
+    if config.CUSTOMER_DEVICE_ID:
+        return config.CUSTOMER_DEVICE_ID
+    devices = db.list_devices()
+    return devices[0]["device_id"] if devices else None
 
 
 def _rate_limit(request: Request) -> None:
@@ -73,12 +89,24 @@ def _rate_limit(request: Request) -> None:
 
 def _require_access(
     request: Request,
-    _principal: Principal = Depends(_customer_principal),
+    user: CurrentUser = Depends(_customer_user),
 ) -> str:
     _rate_limit(request)
-    if not config.CUSTOMER_DEVICE_ID:
+    device_id = resolve_customer_device(user, request.query_params.get("device_id"))
+    if not device_id:
         raise _generic_error(503, "customer_device_not_configured")
-    return config.CUSTOMER_DEVICE_ID
+    return device_id
+
+
+def _scoped(func):
+    """Run a customer endpoint with telemetry limited to its machine."""
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        with customer_stats.device_scope(kwargs.get("customer_device_id")):
+            return func(*args, **kwargs)
+
+    return wrapper
 
 
 def _security_headers() -> dict[str, str]:
@@ -175,6 +203,7 @@ def _logs_range(start_value: str | None, end_value: str | None) -> tuple[datetim
 
 
 @router.get("/overview")
+@_scoped
 def get_overview(
     request: Request,
     window: str = config.DEFAULT_WINDOW,
@@ -191,6 +220,7 @@ def get_overview(
 
 
 @router.get("/logs")
+@_scoped
 def get_logs(
     request: Request,
     severity: str | None = None,
@@ -239,6 +269,7 @@ def get_logs(
 
 
 @router.get("/history")
+@_scoped
 def get_history(
     request: Request,
     window: str = config.DEFAULT_WINDOW,
@@ -277,6 +308,7 @@ def _usage_report(customer_device_id: str, from_value: str | None, to_value: str
 
 
 @router.get("/report")
+@_scoped
 def get_report(
     request: Request,
     from_value: str | None = Query(default=None, alias="from"),
@@ -289,6 +321,7 @@ def get_report(
 
 
 @router.get("/report/jobs.csv")
+@_scoped
 def download_report_jobs(
     from_value: str | None = Query(default=None, alias="from"),
     to: str | None = None,
@@ -304,6 +337,7 @@ def download_report_jobs(
 
 
 @router.get("/report/usage.pdf")
+@_scoped
 def download_report_pdf(
     from_value: str | None = Query(default=None, alias="from"),
     to: str | None = None,
@@ -320,6 +354,7 @@ def download_report_pdf(
 
 
 @router.get("/files/view")
+@_scoped
 def view_file(
     request: Request,
     name: str | None = None,
@@ -343,6 +378,7 @@ def view_file(
 
 
 @router.get("/files/download")
+@_scoped
 def download_file(
     name: str | None = None,
     _customer_device_id: str = Depends(_require_access),
@@ -381,6 +417,7 @@ def _csv_stream(records: list[dict[str, str]]):
 
 
 @router.get("/logs/download")
+@_scoped
 def download_logs(
     severity: str | None = None,
     from_value: str | None = Query(default=None, alias="from"),

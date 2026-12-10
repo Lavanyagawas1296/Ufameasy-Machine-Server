@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 import re
@@ -179,7 +181,39 @@ def _open_telemetry():
         raise CustomerDataError("telemetry unavailable") from exc
 
 
+_DEVICE_SCOPE: ContextVar[str | None] = ContextVar("customer_device_scope", default=None)
+
+
+@contextmanager
+def device_scope(device_id: str | None):
+    """Limit telemetry reads in this context to one machine (PostgreSQL).
+
+    The SQLite fallback holds a single machine's telemetry file, so it is
+    not filtered.
+    """
+    token = _DEVICE_SCOPE.set(device_id)
+    try:
+        yield
+    finally:
+        _DEVICE_SCOPE.reset(token)
+
+
+def _scoped_sql(sql: str, params: tuple[object, ...]) -> tuple[str, tuple[object, ...]]:
+    device_id = _DEVICE_SCOPE.get()
+    if not device_id or not db.using_postgres():
+        return sql, params
+    # Every telemetry query reads FROM telemetry_events before any placeholder,
+    # so the device filter's parameter goes first.
+    scoped = sql.replace(
+        "FROM telemetry_events",
+        "FROM (SELECT * FROM telemetry_events WHERE device_id = ?) AS telemetry_events",
+        1,
+    )
+    return scoped, (device_id, *params)
+
+
 def _read_rows(sql: str, params: tuple[object, ...] = ()) -> list[Any]:
+    sql, params = _scoped_sql(sql, params)
     conn = _open_telemetry()
     try:
         return conn.execute(sql, params).fetchall()
@@ -719,7 +753,7 @@ def _available_gcode_file(name: str) -> tuple[str, Path] | None:
         try:
             from server.gcode_ingest import ingest_gcode_file
 
-            ingest_gcode_file(source, clean_name, device_id=config.CUSTOMER_DEVICE_ID)
+            ingest_gcode_file(source, clean_name, device_id=_DEVICE_SCOPE.get() or config.CUSTOMER_DEVICE_ID)
         except (OSError, *db.DBError):
             pass
         result = registry_file()

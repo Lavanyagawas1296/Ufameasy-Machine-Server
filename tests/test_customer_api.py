@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from server import customer_config as config
 from server import customer_stats, db
-from server.auth import AUTH_COOKIE_NAME, create_access_token
+from auth_helpers import AUTH_COOKIE_NAME, create_access_token
 from server.customer_routes import reset_rate_limits, router
 from server.state_store import state
 
@@ -62,7 +62,8 @@ class CustomerApiTests(unittest.TestCase):
         app.include_router(router)
         self.client = TestClient(app)
         self.auth_headers = {"Authorization": f"Bearer {viewer_token}"}
-        self.client.cookies.set(AUTH_COOKIE_NAME, create_access_token("customer-viewer"))
+        self.client.cookies.set(AUTH_COOKIE_NAME, create_access_token(
+            "customer-viewer", role="customer_viewer", device="customer-test-device"))
 
     def tearDown(self):
         config.TELEMETRY_DB_PATH = self.original_telemetry_path
@@ -238,14 +239,16 @@ class CustomerApiTests(unittest.TestCase):
         self.assertEqual(summary["stopped"], 1)
         self.assertNotIn("by_file", summary)
 
-    def test_configured_device_is_used_and_query_device_is_ignored(self):
+    def test_company_device_is_used_and_other_devices_are_hidden(self):
         self._add_event(
             1, datetime.now(timezone.utc), "StateChangedEvent",
             {"parameter_key": "current_file", "new_value": "reported.gcode"},
         )
-        response = self.client.get(
+        hidden = self.client.get(
             "/api/customer/overview?device_id=other-device", headers=self.auth_headers
         )
+        self.assertEqual(hidden.status_code, 404)
+        response = self.client.get("/api/customer/overview", headers=self.auth_headers)
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(data["loaded_file"], "reported.gcode")
@@ -253,8 +256,9 @@ class CustomerApiTests(unittest.TestCase):
         self.assertEqual(data["machine_hours_scope"], "server")
         self.assertNotIn("by_file", data["jobs"])
 
-    def test_missing_configured_device_returns_503(self):
-        config.CUSTOMER_DEVICE_ID = None
+    def test_company_without_machines_returns_503(self):
+        self.client.cookies.set(AUTH_COOKIE_NAME, create_access_token(
+            "lonely-viewer", role="customer_viewer", company="Company Without Machines"))
         response = self.client.get("/api/customer/overview", headers=self.auth_headers)
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json(), {"detail": "customer_device_not_configured"})
@@ -481,7 +485,7 @@ class CustomerApiTests(unittest.TestCase):
         self._gcode_file("PART.GCODE", "G1 X1\n")
 
         response = self.client.get(
-            "/api/customer/history?window=24h&device_id=other-device", headers=self.auth_headers
+            "/api/customer/history?window=24h", headers=self.auth_headers
         )
 
         self.assertEqual(response.status_code, 200)
@@ -578,9 +582,10 @@ class CustomerApiTests(unittest.TestCase):
                 state.rmc_files[dev] = [f"{dev}.gcode"]
 
         try:
-            with patch.object(main, "CUSTOMER_MODE", True), patch.object(main, "_record_net_event"):
+            with patch.object(main, "_record_net_event"):
                 ws_client = TestClient(main.app)
-                ws_client.cookies.set(AUTH_COOKIE_NAME, create_access_token("customer-viewer"))
+                ws_client.cookies.set(AUTH_COOKIE_NAME, create_access_token(
+                    "customer-viewer", role="customer_viewer", device="customer-test-device"))
                 with ws_client.websocket_connect("/ws", headers={"origin": "http://testserver"}) as ws:
                     init_raw = ws.receive_text()
                     init_msg = json.loads(init_raw)
@@ -632,9 +637,9 @@ class CustomerApiTests(unittest.TestCase):
                     self.assertEqual(overlaid["status"]["state"], "running")
                     self.assertEqual(overlaid["loaded_file"], "part_run.gcode")
 
-            with patch.object(main, "CUSTOMER_MODE", False), patch.object(main, "_record_net_event"):
+            with patch.object(main, "_record_net_event"):
                 op_client = TestClient(main.app)
-                op_client.cookies.set(AUTH_COOKIE_NAME, create_access_token("operator-viewer"))
+                op_client.cookies.set(AUTH_COOKIE_NAME, create_access_token("operator-viewer", role="operator"))
                 with op_client.websocket_connect("/ws", headers={"origin": "http://testserver"}) as ws:
                     op_init = json.loads(ws.receive_text())
                     self.assertEqual(op_init["type"], "init")

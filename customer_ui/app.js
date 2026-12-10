@@ -2,7 +2,11 @@
 
 // ---------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
-const api = (path) => `api/customer/${path}`;
+const deviceParam = new URLSearchParams(location.search).get("device_id");
+const api = (path) => {
+  const url = `api/customer/${path}`;
+  return deviceParam ? `${url}${url.includes("?") ? "&" : "?"}device_id=${encodeURIComponent(deviceParam)}` : url;
+};
 const TZ = "Asia/Kolkata";
 const MAX_RUN_ROWS = 15;          // on-screen job history collapses after 15 runs until "Show all runs" is clicked
 const TIMELINE_ROW_DAYS = 7;      // longer periods are drawn as one bar per day
@@ -742,7 +746,7 @@ function scheduleReconnect() {
 function connectLive() {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   try {
-    const socket = new WebSocket(`${scheme}://${location.host}/ws`);
+    const socket = new WebSocket(`${scheme}://${location.host}/ws${location.search}`);
     socket.onopen = () => {
       wsBackoffMs = 2000;
       if (wsReconnect) { wsReconnect = false; refreshOverviewOnce(); }

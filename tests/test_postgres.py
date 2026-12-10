@@ -13,7 +13,7 @@ TEST_URL = os.getenv("TEST_DATABASE_URL", "").strip()
 _TABLES = (
     "telemetry_events, rmc_command_history, rmc_commands, rmc_control_locks, rmc_lock_events, "
     "rmc_server_files, gcode_files, net_events, param_snapshots, slice_data, runtime_log, "
-    "sessions, devices, sites, companies"
+    "sessions, devices, user_sessions, audit_log, users, sites, companies"
 )
 
 
@@ -127,6 +127,57 @@ class PostgresBackendTests(unittest.TestCase):
         logs = routes._local_log_rows(10)
         self.assertEqual([r["event_id"] for r in logs], ["b", "a"])
         self.assertEqual(json.loads(logs[0]["payload"]), {"status": "completed"})
+
+    def test_customer_telemetry_is_scoped_to_its_machine(self):
+        from server import customer_stats
+
+        self.db.insert_telemetry_events([{"event_id": "pgp-1", "event_type": "AlarmEvent", "severity": "ERROR",
+                                          "payload": {"message": "pgp alarm"}}], "pgp_machine")
+        self.db.insert_telemetry_events([{"event_id": "acme-1", "event_type": "AlarmEvent", "severity": "ERROR",
+                                          "payload": {"message": "acme alarm"}}], "acme_machine")
+        with customer_stats.device_scope("pgp_machine"):
+            rows = customer_stats._read_rows("SELECT event_id FROM telemetry_events WHERE severity = ?", ("ERROR",))
+            pgp_latest = customer_stats.latest_telemetry_event_id()
+        with customer_stats.device_scope("acme_machine"):
+            acme_latest = customer_stats.latest_telemetry_event_id()
+        self.assertEqual([r["event_id"] for r in rows], ["pgp-1"])
+        self.assertLess(pgp_latest, acme_latest)
+
+    def test_users_and_sessions_on_postgres(self):
+        from server import security
+
+        company = self.db.ensure_company("PGP Glass")
+        user_id = self.db.create_user("Unnati 5d", security.hash_password("a-long-password"), "super_admin")
+        self.assertEqual(self.db.get_user_with_hash("unnati 5D")["user_id"], user_id)
+        token = security.create_login_session(self.db.get_user(user_id), "127.0.0.1", "test")
+        self.assertEqual(security.authenticate_token(token).role, "super_admin")
+        security.end_login_session(token)
+        self.assertIsNone(security.authenticate_token(token))
+        self.db.create_user("pgp", security.hash_password("a-long-password"), "customer_viewer", company)
+        self.assertEqual([u["username"] for u in self.db.list_users(company)], ["pgp"])
+        self.db.add_audit("login", user_id=user_id, username="Unnati 5d", detail={"x": 1})
+        self.assertEqual(self.db.list_audit()[0]["action"], "login")
+
+    def test_sqlite_migration_stores_payload_as_json_object(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        from tools.migrate_sqlite_to_pg import migrate_telemetry
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "telemetry.u5d"
+            conn = sqlite3.connect(source)
+            conn.execute("CREATE TABLE telemetry_events (id INTEGER PRIMARY KEY, event_id TEXT, timestamp TEXT,"
+                         " category TEXT, severity TEXT, source TEXT, session_id TEXT, event_type TEXT, payload TEXT)")
+            conn.execute("INSERT INTO telemetry_events (event_id, event_type, payload) VALUES (?, ?, ?)",
+                         ("m1", "PrintJobEvent", '{"status": "started"}'))
+            conn.commit()
+            conn.close()
+            migrate_telemetry(self.db.get_engine(), source, "device_001")
+        with self.db.connection() as conn:
+            row = conn.execute("SELECT jsonb_typeof(payload) AS t, payload->>'status' AS status"
+                               " FROM telemetry_events WHERE event_id = 'm1'").fetchone()
+        self.assertEqual((row["t"], row["status"]), ("object", "started"))
 
 
 if __name__ == "__main__":
