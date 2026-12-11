@@ -110,11 +110,28 @@ async def lifespan(app: FastAPI):
 
 
 HOUSEKEEPING_INTERVAL_S = 3600
+TELEMETRY_PURGE_INTERVAL_S = 24 * 3600
 
 
 async def _housekeeping() -> None:
-    """Hourly cleanup, so a server that runs for weeks does not keep expired logins."""
+    """Hourly cleanup: expired logins, and machine telemetry past its retention.
+
+    The telemetry purge runs once at start and then once a day
+    (TELEMETRY_RETENTION_DAYS, default 180; 0 keeps everything).
+    """
+    days = server_db.telemetry_retention_days()
+    print(f"[DB] Telemetry retention: {days or 'unlimited'} days", flush=True)
+    last_purge = None
     while True:
+        now = time.monotonic()
+        if last_purge is None or now - last_purge >= TELEMETRY_PURGE_INTERVAL_S:
+            last_purge = now
+            try:
+                removed = await asyncio.to_thread(server_db.purge_old_telemetry)
+                if any(removed.values()):
+                    print(f"[DB] Telemetry retention purge removed {removed}", flush=True)
+            except Exception:
+                logger.exception("Telemetry retention purge failed")
         await asyncio.sleep(HOUSEKEEPING_INTERVAL_S)
         for job in (server_db.purge_expired_login_sessions,):
             try:

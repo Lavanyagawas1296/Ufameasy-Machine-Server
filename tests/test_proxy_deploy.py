@@ -111,5 +111,49 @@ class SessionResetScopeTests(unittest.TestCase):
         self.assertEqual(state.get_all_snapshots("machine_b"), {})
 
 
+class TelemetryRetentionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.saved = (db.DB_PATH, db.DATA_DIR)
+        db.DB_PATH = Path(self.temp.name) / "params.db"
+        db.DATA_DIR = Path(self.temp.name) / "data"
+        db.init_db()
+        with db.transaction() as conn:
+            conn.execute("INSERT INTO sessions (session_id, device_id, started_at) VALUES ('s1', NULL, '2026-01-01')")
+            for stamp in ("2026-01-05T10:00:00+00:00", "2026-06-13T23:59:59+00:00",
+                          "2026-06-14T00:00:01+00:00", "2026-12-01T08:00:00+00:00"):
+                conn.execute("INSERT INTO runtime_log (session_id, recorded_at) VALUES ('s1', ?)", (stamp,))
+                conn.execute("INSERT INTO slice_data (session_id, slice_index, recorded_at) VALUES ('s1', 1, ?)", (stamp,))
+
+    def tearDown(self):
+        db.DB_PATH, db.DATA_DIR = self.saved
+        self.temp.cleanup()
+
+    def _count(self, table):
+        with db.connection() as conn:
+            return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+    def test_purges_rows_older_than_retention_and_keeps_jobs(self):
+        from datetime import datetime, timezone
+
+        # 180 days before 2026-12-11 is 2026-06-14: earlier dates go, that day stays.
+        removed = db.purge_old_telemetry(180, now=datetime(2026, 12, 11, tzinfo=timezone.utc))
+        self.assertEqual(removed, {"runtime_log": 2, "slice_data": 2})
+        self.assertEqual(self._count("runtime_log"), 2)
+        self.assertEqual(self._count("sessions"), 1)
+
+    def test_zero_keeps_everything(self):
+        self.assertEqual(db.purge_old_telemetry(0), {})
+        self.assertEqual(self._count("runtime_log"), 4)
+
+    def test_retention_days_from_environment(self):
+        with patch.dict(os.environ, {"TELEMETRY_RETENTION_DAYS": "30"}):
+            self.assertEqual(db.telemetry_retention_days(), 30)
+        with patch.dict(os.environ, {"TELEMETRY_RETENTION_DAYS": ""}):
+            self.assertEqual(db.telemetry_retention_days(), 180)
+        with patch.dict(os.environ, {"TELEMETRY_RETENTION_DAYS": "abc"}):
+            self.assertEqual(db.telemetry_retention_days(), 180)
+
+
 if __name__ == "__main__":
     unittest.main()

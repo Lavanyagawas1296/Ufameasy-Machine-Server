@@ -5,7 +5,7 @@
 #   docker compose logs -f server
 #
 # Exposure (nothing is published on the public interface):
-#   nginx       8080 on the VPS Tailscale IP + 127.0.0.1 (public traffic arrives via cloudflared)
+#   nginx       8080 on the VPS Tailscale IP + 127.0.0.1 (public traffic, if enabled, via cloudflared)
 #   mosquitto   1883 on the VPS Tailscale IP (machine PCs)
 #   mediamtx    8554 (machines publish), 8889 + 8189/udp (WebRTC) on the VPS Tailscale IP
 #   server, postgres, MediaMTX HLS/API: Docker network only
@@ -76,7 +76,7 @@ services:
       PGDATABASE: ufameasy
       PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-20}   # 20:00 UTC = 01:30 IST
-      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
     volumes:
       - ./backups:/backups
     entrypoint: ["/bin/sh", "-c"]
@@ -113,14 +113,17 @@ services:
       - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:8889:8889"
       - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:8189:8189/udp"
 
+  # Optional public access (phase 2). Off by default: the stack then runs on
+  # Tailscale only. Enable with COMPOSE_PROFILES=cloudflare in .env.
   cloudflared:
     image: cloudflare/cloudflared:latest
+    profiles: ["cloudflare"]
     restart: unless-stopped
     command: tunnel --no-autoupdate run
     environment:
       # Cloudflare Zero Trust > Tunnels > your tunnel > token.
       # Public hostname service: http://nginx:80
-      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in .env}
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
 
 volumes:
   server-data:

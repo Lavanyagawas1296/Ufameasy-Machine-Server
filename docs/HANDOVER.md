@@ -78,6 +78,7 @@ Full annotated list: [`.env.example`](../.env.example). Set these on the VPS:
 | `MQTT_USERNAME` / `MQTT_PASSWORD` | the server's broker account (see §4) |
 | `MEDIAMTX_HOST` | `mediamtx` (ports default to 8889/8888/9997) |
 | `UFAM_DATA_DIR` | mounted volume, e.g. `/data` |
+| `TELEMETRY_RETENTION_DAYS` | `180` (6 months; `0` keeps telemetry forever) |
 | `UFAM_INGEST_KEY` | random secret, shared with every forwarder |
 | `UFAM_CONTROL_PASS` | machine-control unlock password (staff) |
 | `UFAM_JWT_SECRET` | random secret, 32+ characters |
@@ -101,8 +102,11 @@ CREATE ROLE ufameasy LOGIN PASSWORD '<strong password>';
 CREATE DATABASE ufameasy OWNER ufameasy;
 ```
 The schema is created and upgraded by the server at start, or manually with
-`python -m server.manage migrate`. Telemetry is kept forever (customer AI
-training), so plan disk for about 5 GB per machine per year.
+`python -m server.manage migrate`. Telemetry (`runtime_log`, `slice_data`,
+`telemetry_events`) is kept for `TELEMETRY_RETENTION_DAYS` (default 180 = 6 months;
+0 keeps everything) and older rows are deleted once a day. Jobs, users and settings
+are never deleted. Plan disk for about 2.5 GB per machine at 6 months; raise the
+setting (and the disk) if the data is needed longer, e.g. for AI training.
 
 **Backups (required):** nightly `pg_dump -Fc ufameasy > ufameasy_$(date +%F).dump`,
 copied off the VPS. Test a restore once. With Docker the `backup` service does the nightly
@@ -239,7 +243,8 @@ powershell -ExecutionPolicy Bypass -File tools\install_forwarder_task.ps1
 ## 10. Docker deployment (VPS)
 
 Files: [`docker-compose.yml`](../docker-compose.yml), [`Dockerfile`](../Dockerfile), [`deploy/`](../deploy).
-Services: `nginx`, `server`, `postgres`, `mosquitto`, `mediamtx`, `cloudflared`. Each one restarts
+Services: `nginx`, `server`, `postgres`, `backup`, `mosquitto`, `mediamtx`, and optionally
+`cloudflared` (only with `COMPOSE_PROFILES=cloudflare` in `.env`). Each one restarts
 on its own (`restart: unless-stopped`); nginx starts even when the server is down.
 
 ### Prerequisites on the VPS
@@ -251,14 +256,15 @@ on its own (`restart: unless-stopped`); nginx starts even when the server is dow
 
 ### First start
 ```bash
-cp .env.example .env            # values from §2, plus POSTGRES_PASSWORD, TAILSCALE_IP, CLOUDFLARE_TUNNEL_TOKEN
+cp .env.example .env            # values from §2, plus POSTGRES_PASSWORD, TAILSCALE_IP (Cloudflare optional)
 cp deploy/mediamtx/mediamtx.yml.example deploy/mediamtx/mediamtx.yml   # or the tested config, §5
 docker run --rm -v "$PWD/deploy/mosquitto:/c" eclipse-mosquitto:2 mosquitto_passwd -c -b /c/passwd server '<pw>'
 docker run --rm -v "$PWD/deploy/mosquitto:/c" eclipse-mosquitto:2 mosquitto_passwd -b /c/passwd <device_id> '<pw>'
 docker compose up -d --build
 docker compose exec server python -m server.manage create-user --username "Unnati 5d" --role super_admin
 ```
-In Cloudflare (Zero Trust → Networks → Tunnels → public hostname) point the domain to `http://nginx:80`.
+Optional public access: set `COMPOSE_PROFILES=cloudflare` and `CLOUDFLARE_TUNNEL_TOKEN` in `.env`,
+point the tunnel's public hostname to `http://nginx:80`, then `docker compose up -d`.
 
 ### Day to day
 | Task | Command |
@@ -267,7 +273,7 @@ In Cloudflare (Zero Trust → Networks → Tunnels → public hostname) point th
 | Logs | `docker compose logs -f server` (or `nginx`, `mosquitto`, …) |
 | Deploy new code | `git pull && docker compose up -d --build server` (nginx keeps serving the offline page meanwhile) |
 | Restart one service | `docker compose restart <service>` |
-| Backups | automatic: the `backup` service dumps nightly at `BACKUP_HOUR_UTC` (default 20 = 01:30 IST) to `./backups`, keeps `BACKUP_KEEP_DAYS` (14). Copy `./backups` off the VPS (e.g. rclone cron) |
+| Backups | automatic: the `backup` service dumps nightly at `BACKUP_HOUR_UTC` (default 20 = 01:30 IST) to `./backups`, keeps `BACKUP_KEEP_DAYS` (7). Copy `./backups` off the VPS (e.g. rclone cron) |
 | Backup now | `docker compose exec backup sh -c 'pg_dump -Fc -f /backups/ufameasy_manual_$(date -u +%F_%H%M).dump'` |
 | Restore | `docker compose exec -T postgres pg_restore -U ufameasy -d ufameasy --clean --if-exists < backups/<file>.dump` |
 | Management commands | `docker compose exec server python -m server.manage <command>` |

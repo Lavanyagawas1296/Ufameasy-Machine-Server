@@ -158,6 +158,7 @@ slice_data = Table(
     Column("params_json", Text),
     Column("recorded_at", Text),
     Index("idx_slice_data_session", "session_id", "slice_index"),
+    Index("idx_slice_data_recorded_at", "recorded_at"),
 )
 
 RUNTIME_COLUMNS = (
@@ -203,6 +204,7 @@ runtime_log = Table(
     *(Column(name, type_) for name, type_ in RUNTIME_COLUMNS),
     Column("recorded_at", Text),
     Index("idx_runtime_log_session", "session_id", "recorded_at"),
+    Index("idx_runtime_log_recorded_at", "recorded_at"),
 )
 
 # ---------------------------------------------------------------------------
@@ -283,7 +285,7 @@ gcode_files = Table(
 
 # ---------------------------------------------------------------------------
 # Machine telemetry (UFAMeasy events, pushed by tools/forwarder.py).
-# Kept forever: the customer uses it for AI training.
+# Kept for TELEMETRY_RETENTION_DAYS (default 180, 0 = forever): db.purge_old_telemetry.
 # ---------------------------------------------------------------------------
 
 telemetry_events = Table(

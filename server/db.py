@@ -20,6 +20,7 @@ subset of SQLite and PostgreSQL (``ON CONFLICT ... DO ...`` is fine,
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -32,6 +33,8 @@ from typing import Any, Iterator
 import psycopg
 
 from server import schema
+
+logger = logging.getLogger(__name__)
 
 # Server-owned files (uploaded job files, G-code archive, SQLite fallback).
 # In a container, mount a volume here and set UFAM_DATA_DIR.
@@ -1001,6 +1004,60 @@ def purge_expired_login_sessions(older_than_days: int = 30) -> None:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat()
     with transaction() as conn:
         conn.execute("DELETE FROM user_sessions WHERE expires_at < ?", (cutoff,))
+
+
+# Machine time-series kept for TELEMETRY_RETENTION_DAYS (0 = keep forever).
+# Job rows (``sessions``) stay; only their per-second and per-layer samples and
+# the forwarded UFAMeasy events go.
+TELEMETRY_RETENTION_DEFAULT_DAYS = 180
+_PURGE_BATCH = 5000
+
+
+def telemetry_retention_days() -> int:
+    raw = os.getenv("TELEMETRY_RETENTION_DAYS", "").strip()
+    try:
+        days = int(raw) if raw else TELEMETRY_RETENTION_DEFAULT_DAYS
+    except ValueError:
+        logger.warning("Invalid TELEMETRY_RETENTION_DAYS %r; using %d", raw, TELEMETRY_RETENTION_DEFAULT_DAYS)
+        days = TELEMETRY_RETENTION_DEFAULT_DAYS
+    return max(days, 0)
+
+
+def purge_old_telemetry(retention_days: int | None = None, *, now: datetime | None = None) -> dict[str, int]:
+    """Delete machine time-series older than *retention_days*; returns rows removed per table.
+
+    Compares on the calendar date (``YYYY-MM-DD`` prefix), which every stored
+    timestamp format starts with (``...Z``, ``+00:00`` or legacy local time).
+    Deletes in batches so a large backlog never holds one long lock.
+    In the SQLite fallback ``telemetry_events`` is UFAMeasy's own file on the
+    machine PC, so it is never touched there.
+    """
+    days = telemetry_retention_days() if retention_days is None else retention_days
+    if days <= 0:
+        return {}
+    cutoff = ((now or datetime.now(timezone.utc)) - timedelta(days=days)).date().isoformat()
+    postgres = using_postgres()
+    # A plain text comparison (no COLLATE) so the recorded_at/timestamp indexes
+    # are used. Every value starts with YYYY-MM-DD, which sorts the same under
+    # byte order and the usual locale collations.
+    targets = [("runtime_log", "recorded_at"), ("slice_data", "recorded_at")]
+    if postgres:
+        targets.append(("telemetry_events", "timestamp"))
+    removed: dict[str, int] = {}
+    for table, column in targets:
+        total = 0
+        while True:
+            with transaction() as conn:
+                count = conn.execute(
+                    f"DELETE FROM {table} WHERE id IN (SELECT id FROM {table}"
+                    f" WHERE {column} < ? LIMIT {_PURGE_BATCH})",
+                    (cutoff,),
+                ).rowcount
+            total += max(count or 0, 0)
+            if not count or count < _PURGE_BATCH:
+                break
+        removed[table] = total
+    return removed
 
 
 def add_audit(action: str, *, user_id: int | None = None, username: str | None = None,
