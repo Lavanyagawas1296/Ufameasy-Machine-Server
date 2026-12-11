@@ -1,0 +1,128 @@
+# UFAMeasy machine server on the VPS. Setup steps: docs/HANDOVER.md section 10.
+#
+#   docker compose up -d --build        # everything
+#   docker compose restart server       # restart one service; the others keep running
+#   docker compose logs -f server
+#
+# Exposure (nothing is published on the public interface):
+#   nginx       8080 on the VPS Tailscale IP + 127.0.0.1 (public traffic arrives via cloudflared)
+#   mosquitto   1883 on the VPS Tailscale IP (machine PCs)
+#   mediamtx    8554 (machines publish), 8889 + 8189/udp (WebRTC) on the VPS Tailscale IP
+#   server, postgres, MediaMTX HLS/API: Docker network only
+
+name: ufameasy
+
+services:
+  nginx:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deploy/nginx/offline:/usr/share/nginx/offline:ro
+    ports:
+      - "127.0.0.1:8080:80"
+      - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:8080:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1/nginx-health"]
+      interval: 30s
+      timeout: 5s
+    # No depends_on: nginx must start and serve the offline page even when
+    # the server is down.
+
+  server:
+    build: .
+    image: ufameasy-server
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "1883"
+      MEDIAMTX_HOST: mediamtx
+      UFAM_DATA_DIR: /data
+      # Only nginx can reach this container, so its X-Forwarded-* headers are trusted.
+      TRUST_PROXY_HEADERS: "1"
+    volumes:
+      - server-data:/data
+    expose:
+      - "8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ufameasy
+      POSTGRES_DB: ufameasy
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ufameasy -d ufameasy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Nightly pg_dump into ./backups, keeping BACKUP_KEEP_DAYS days.
+  # The files stay on the VPS disk: also copy ./backups off the VPS.
+  backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: ufameasy
+      PGDATABASE: ufameasy
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-20}   # 20:00 UTC = 01:30 IST
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ./backups:/backups
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          now=$$(date -u +%s)
+          wait=$$(( (BACKUP_HOUR_UTC * 3600 - now % 86400 + 86400) % 86400 ))
+          [ "$$wait" -eq 0 ] && wait=86400
+          echo "next backup in $$wait s"
+          sleep "$$wait"
+          f="/backups/ufameasy_$$(date -u +%F_%H%M).dump"
+          if pg_dump -Fc -f "$$f.partial"; then mv "$$f.partial" "$$f"; echo "backup ok: $$f";
+          else echo "backup FAILED"; fi
+          find /backups -name 'ufameasy_*' -mtime +"$$BACKUP_KEEP_DAYS" -delete
+        done
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    volumes:
+      - ./deploy/mosquitto:/mosquitto/config
+      - mosquitto-data:/mosquitto/data
+    ports:
+      - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:1883:1883"
+
+  mediamtx:
+    image: bluenviron/mediamtx:1
+    restart: unless-stopped
+    volumes:
+      - ./deploy/mediamtx/mediamtx.yml:/mediamtx.yml:ro
+    ports:
+      - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:8554:8554"
+      - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:8889:8889"
+      - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:8189:8189/udp"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      # Cloudflare Zero Trust > Tunnels > your tunnel > token.
+      # Public hostname service: http://nginx:80
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in .env}
+
+volumes:
+  server-data:
+  postgres-data:
+  mosquitto-data:

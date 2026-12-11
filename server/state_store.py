@@ -154,9 +154,13 @@ class StateStore:
         with self.lock:
             return dict(self.slice_snapshots.get(device_id, {}))
 
-    def clear_snapshots(self):
+    def clear_snapshots(self, device_id=None):
+        """Clear slice snapshots for one device, or for every device when None."""
         with self.lock:
-            self.slice_snapshots.clear()
+            if device_id is None:
+                self.slice_snapshots.clear()
+            else:
+                self.slice_snapshots.pop(device_id, None)
     
     def add_event(self, event_type: str, details: dict):
         self.events.append({

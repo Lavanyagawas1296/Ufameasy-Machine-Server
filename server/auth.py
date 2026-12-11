@@ -105,7 +105,24 @@ def require_control(control_token: str | None, username: str) -> dict:
     return session
 
 
-def refresh_control_cookie(response, session: dict) -> int:
+def request_is_https(request) -> bool:
+    """True when the browser used https, directly or via a trusted proxy."""
+    forwarded = ""
+    if os.getenv("TRUST_PROXY_HEADERS") == "1":
+        forwarded = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+    return request.url.scheme == "https" or forwarded == "https"
+
+
+def cookie_secure_for(request=None) -> bool:
+    """Secure flag for a cookie: forced by UFAM_COOKIE_SECURE, else per request.
+
+    Per request lets the same server set Secure cookies for the https
+    (Cloudflare) site while staff on plain-http Tailscale can still log in.
+    """
+    return cookie_secure() or (request is not None and request_is_https(request))
+
+
+def refresh_control_cookie(response, session: dict, request=None) -> int:
     token, expires_at = create_control_token(session["username"], session["absolute_expires_at"])
     response.set_cookie(
         key=CONTROL_COOKIE_NAME,
@@ -113,7 +130,7 @@ def refresh_control_cookie(response, session: dict) -> int:
         max_age=max(0, expires_at - int(time.time())),
         httponly=True,
         samesite="strict",
-        secure=cookie_secure(),
+        secure=cookie_secure_for(request),
         path="/",
     )
     return expires_at

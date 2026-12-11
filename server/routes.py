@@ -910,7 +910,7 @@ def issue_rmc_command(
                  detail={"action": body.get("action"), "cmd_id": result.get("cmd_id"), "operator": operator_name},
                  client_ip=request.client.host if request.client else None)
     if control_session:
-        result["control_expires_at"] = refresh_control_cookie(response, control_session)
+        result["control_expires_at"] = refresh_control_cookie(response, control_session, request)
     return result
 
 
@@ -944,7 +944,7 @@ def acquire_rmc_lock(
     if override:
         require_role(principal, "admin")
     result = rmc_service.acquire_lock(device_id, principal.name, client_id, operator_name, admin_override=override)
-    result["control_expires_at"] = refresh_control_cookie(response, control_session)
+    result["control_expires_at"] = refresh_control_cookie(response, control_session, request)
     return result
 
 
@@ -979,7 +979,7 @@ def touch_rmc_lock(
     require_role(principal, "operator", "admin")
     control_session = require_control(request.cookies.get(CONTROL_COOKIE_NAME), username)
     result = rmc_service.touch_lock(device_id, principal.name, client_id, operator_name)
-    result["control_expires_at"] = refresh_control_cookie(response, control_session)
+    result["control_expires_at"] = refresh_control_cookie(response, control_session, request)
     return result
 
 
@@ -1003,7 +1003,7 @@ async def upload_rmc_file(
     require_role(principal, "operator", "admin")
     control_session = require_control(request.cookies.get(CONTROL_COOKIE_NAME), username)
     result = await save_uploaded_file(file, principal.name)
-    result["control_expires_at"] = refresh_control_cookie(response, control_session)
+    result["control_expires_at"] = refresh_control_cookie(response, control_session, request)
     return result
 
 

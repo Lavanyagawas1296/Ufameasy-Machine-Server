@@ -16,17 +16,18 @@ No component reads another component's files.
  ┌───────────────────────────────┐                     ┌─────────────────────────────────────────────┐
  │ UFAMeasy (FreeCAD workbench)  │── MQTT 1883 ───────►│ mosquitto      (MQTT broker)                │
  │   ├ ffmpeg camera publisher   │── RTSP 8554 ───────►│ mediamtx       (video: RTSP in, WebRTC/HLS) │
- │ forwarder (telemetry upload)  │── HTTP 8000 ───────►│ server         (FastAPI: API + dashboards)  │
- │ tailscale                     │◄── HTTP 8000 ───────│   (machine downloads job files from server) │
+ │ forwarder (telemetry upload)  │── HTTP 8080 ───────►│ nginx          (only HTTP entry → server)   │
+ │ tailscale                     │◄── HTTP 8080 ───────│ server         (FastAPI: API + dashboards)  │
  └───────────────────────────────┘    (all over        │ postgres       (database)                   │
-                                       Tailscale)      │ cloudflared    (public https → server:8000) │
+                                       Tailscale)      │ cloudflared    (public https → nginx:80)    │
                                                        │ tailscale                                   │
  BROWSERS (staff, customers) ── https ─► Cloudflare ──►└─────────────────────────────────────────────┘
 ```
 
 | Entity | Runs on | Ports | Reachable from | State to persist |
 |---|---|---|---|---|
-| **server** (`uvicorn server.main:app`) | VPS | 8000/tcp | cloudflared; machine PCs via Tailscale | `UFAM_DATA_DIR` (job files, G-code archive) |
+| **nginx** | VPS | 8080/tcp (container :80) | cloudflared; staff and machine PCs via Tailscale | none |
+| **server** (`uvicorn server.main:app`) | VPS | 8000/tcp | nginx only | `UFAM_DATA_DIR` (job files, G-code archive) |
 | **postgres** 17 | VPS | 5432/tcp | server only | database volume |
 | **mosquitto** 2.x | VPS | 1883/tcp | server; machine PCs via Tailscale | none (optional persistence) |
 | **mediamtx** 1.21 | VPS | 8554/tcp RTSP in, 8889/tcp + 8189/udp WebRTC, 8888/tcp HLS, 9997/tcp API | 8554: machine PCs via Tailscale. 8888/8889/9997: server. 8889+8189: staff browsers on Tailscale/LAN | recordings folder, if enabled |
@@ -37,9 +38,12 @@ No component reads another component's files.
 
 The two dashboards (main and customer) are **not** separate services. They are static
 pages served by the server, and which one a user gets depends on their role.
+nginx sits in front of the server: while the server restarts, nginx keeps answering
+(page loads get a "reconnecting" page that retries every 5 s, API calls a JSON 503),
+and the open dashboard reconnects its WebSocket by itself.
 
-**Never expose to the internet:** postgres 5432, mosquitto 1883, mediamtx 9997.
-The only public entry point is Cloudflare → server:8000.
+**Never expose to the internet:** postgres 5432, mosquitto 1883, mediamtx 9997, server 8000.
+The only public entry point is Cloudflare → nginx. Everything else is reached over Tailscale.
 
 ---
 
@@ -78,9 +82,9 @@ Full annotated list: [`.env.example`](../.env.example). Set these on the VPS:
 | `UFAM_CONTROL_PASS` | machine-control unlock password (staff) |
 | `UFAM_JWT_SECRET` | random secret, 32+ characters |
 | `RMC_TRANSFER_SECRET` | random secret, 32+ characters |
-| `RMC_SERVER_BASE_URL` | `http://<VPS Tailscale IP>:8000`, the address machine PCs use to download job files |
-| `UFAM_COOKIE_SECURE` | `true` (the site is served over https) |
-| `TRUST_PROXY_HEADERS` | `1` (behind cloudflared) |
+| `RMC_SERVER_BASE_URL` | `http://<VPS Tailscale IP>:8080` (nginx), the address machine PCs use to download job files |
+| `UFAM_COOKIE_SECURE` | `false`: cookies are marked Secure per request when the browser used https (Cloudflare), so staff can still log in over plain-http Tailscale. `true` forces Secure everywhere (then only the https domain works) |
+| `TRUST_PROXY_HEADERS` | `1` (behind nginx) |
 | `UFAM_CUSTOMER_DEVICE_ID` | default machine when staff open the customer view |
 | `TELEMETRY_TZ` | `Asia/Kolkata` |
 
@@ -101,7 +105,8 @@ The schema is created and upgraded by the server at start, or manually with
 training), so plan disk for about 5 GB per machine per year.
 
 **Backups (required):** nightly `pg_dump -Fc ufameasy > ufameasy_$(date +%F).dump`,
-copied off the VPS. Test a restore once.
+copied off the VPS. Test a restore once. With Docker the `backup` service does the nightly
+dump (§10); copying off the VPS is still your job.
 
 ### First-time data (run inside the server environment)
 ```bash
@@ -132,7 +137,11 @@ The broker must require a login, because machine commands travel over MQTT.
 listener 1883
 allow_anonymous false
 password_file /mosquitto/config/passwd
+acl_file /mosquitto/config/acl
 ```
+The ACL ([`deploy/mosquitto/acl`](../deploy/mosquitto/acl)) limits each machine account to its own
+`ufameasy/<device_id>/#` topics, so a machine cannot send another machine's commands or spoof
+its data. **The machine account name must equal its device id.**
 ```bash
 mosquitto_passwd -c /mosquitto/config/passwd server
 mosquitto_passwd    /mosquitto/config/passwd <device_id>      # one account per machine
@@ -141,6 +150,9 @@ mosquitto_passwd    /mosquitto/config/passwd <device_id>      # one account per 
 - Machine PC (UFAMeasy): `UFAMEASY_MQTT_USERNAME`/`UFAMEASY_MQTT_PASSWORD`.
 
 Topics: `ufameasy/<device_id>/...` (machine → server) and `ufameasy/<device_id>/rmc/cmd` (server → machine).
+Session reset is `ufameasy/<device_id>/session/reset` (clears that machine only). The old
+unscoped `ufameasy/session/reset` still works without the ACL but clears **every** machine;
+the ACL blocks it for machine accounts, so UFAMeasy must publish the scoped topic.
 
 ---
 
@@ -159,10 +171,14 @@ Start from the config in use today (`C:\UFAMeasy-Media\mediamtx.yml` on the test
 
 ## 6. Cloudflare and Tailscale
 
-- **cloudflared:** public hostname → `http://server:8000`. WebSockets must be enabled
-  (live dashboard uses `/ws`). Then set `UFAM_COOKIE_SECURE=true` and `TRUST_PROXY_HEADERS=1`.
+- **cloudflared:** public hostname → `http://nginx:80`. WebSockets must be enabled
+  (live dashboard uses `/ws`). Set `TRUST_PROXY_HEADERS=1` (see `UFAM_COOKIE_SECURE` in §2).
+- **Upload limit:** Cloudflare Free/Pro accept at most 100 MB per request, while
+  `MAX_JOB_FILE_MB` is 200. Job files over ~95 MB must be uploaded from a browser on
+  Tailscale (`http://<VPS Tailscale IP>:8080`); over the public domain they fail with 413.
 - **Tailscale:** VPS and every machine PC join the same tailnet. Machine PCs reach the VPS
-  only through it (MQTT 1883, RTSP 8554, HTTP 8000). Use ACLs to allow only those ports.
+  only through it (MQTT 1883, RTSP 8554, HTTP 8080). Use ACLs to allow only those ports
+  (staff browsers additionally 8889/tcp + 8189/udp for WebRTC video).
 
 ---
 
@@ -212,8 +228,51 @@ powershell -ExecutionPolicy Bypass -File tools\install_forwarder_task.ps1
 - **Single server replica** (see §2). Horizontal scaling needs shared state (Redis) first.
 - Customer reports read the whole telemetry history per request. Fine at today's
   volume; must move to SQL time filtering before the history grows into millions of events.
-- The ingest rate limit is per client IP (60 requests/min). Behind a proxy, all forwarders
-  may share one IP.
+- The ingest rate limit is per client IP (60 requests/min). With the Docker setup (§10)
+  nginx passes each machine's Tailscale IP through, so forwarders do not share one limit.
 - The FTP log code is still in `server/routes.py` but unused. It is removed after the exhibition.
 - Users, companies and machine assignment are managed with `python -m server.manage`
   (there is no admin web page yet).
+
+---
+
+## 10. Docker deployment (VPS)
+
+Files: [`docker-compose.yml`](../docker-compose.yml), [`Dockerfile`](../Dockerfile), [`deploy/`](../deploy).
+Services: `nginx`, `server`, `postgres`, `mosquitto`, `mediamtx`, `cloudflared`. Each one restarts
+on its own (`restart: unless-stopped`); nginx starts even when the server is down.
+
+### Prerequisites on the VPS
+- Docker Engine with the compose plugin.
+- Tailscale installed **on the host** (`tailscale up`), so containers can reach machine PCs
+  and the published ports can bind to the Tailscale IP. Start Docker after Tailscale
+  (`systemctl edit docker` → `After=tailscaled.service`), or binding to that IP fails at boot.
+- No inbound firewall rule needed for the public internet: Cloudflare connects outbound.
+
+### First start
+```bash
+cp .env.example .env            # values from §2, plus POSTGRES_PASSWORD, TAILSCALE_IP, CLOUDFLARE_TUNNEL_TOKEN
+cp deploy/mediamtx/mediamtx.yml.example deploy/mediamtx/mediamtx.yml   # or the tested config, §5
+docker run --rm -v "$PWD/deploy/mosquitto:/c" eclipse-mosquitto:2 mosquitto_passwd -c -b /c/passwd server '<pw>'
+docker run --rm -v "$PWD/deploy/mosquitto:/c" eclipse-mosquitto:2 mosquitto_passwd -b /c/passwd <device_id> '<pw>'
+docker compose up -d --build
+docker compose exec server python -m server.manage create-user --username "Unnati 5d" --role super_admin
+```
+In Cloudflare (Zero Trust → Networks → Tunnels → public hostname) point the domain to `http://nginx:80`.
+
+### Day to day
+| Task | Command |
+|---|---|
+| Status / health | `docker compose ps` |
+| Logs | `docker compose logs -f server` (or `nginx`, `mosquitto`, …) |
+| Deploy new code | `git pull && docker compose up -d --build server` (nginx keeps serving the offline page meanwhile) |
+| Restart one service | `docker compose restart <service>` |
+| Backups | automatic: the `backup` service dumps nightly at `BACKUP_HOUR_UTC` (default 20 = 01:30 IST) to `./backups`, keeps `BACKUP_KEEP_DAYS` (14). Copy `./backups` off the VPS (e.g. rclone cron) |
+| Backup now | `docker compose exec backup sh -c 'pg_dump -Fc -f /backups/ufameasy_manual_$(date -u +%F_%H%M).dump'` |
+| Restore | `docker compose exec -T postgres pg_restore -U ufameasy -d ufameasy --clean --if-exists < backups/<file>.dump` |
+| Management commands | `docker compose exec server python -m server.manage <command>` |
+
+### Persistent data (Docker volumes)
+`postgres-data` (database), `server-data` (`UFAM_DATA_DIR`: job files, G-code archive),
+`mosquitto-data`. `docker compose down` keeps them; `down -v` deletes them.
+

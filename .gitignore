@@ -24,3 +24,8 @@ forwarder_state.json
 # Office lock files
 ~$*
 tools/forwarder.env
+
+# Docker deployment secrets / local config
+deploy/mosquitto/passwd
+deploy/mediamtx/mediamtx.yml
+backups/

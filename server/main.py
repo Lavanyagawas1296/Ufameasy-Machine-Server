@@ -45,7 +45,8 @@ from server.auth import (
     ControlUnlockRequest,
     LoginRequest,
     clear_failed_control_unlocks,
-    cookie_secure,
+    cookie_secure_for,
+    request_is_https,
     control_password_matches,
     create_control_token,
     _unlock_failures,
@@ -241,8 +242,7 @@ def _is_customer_path(path: str) -> bool:
 
 
 def _customer_is_https(request: Request) -> bool:
-    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower() if os.getenv("TRUST_PROXY_HEADERS") == "1" else ""
-    return request.url.scheme == "https" or forwarded_proto == "https"
+    return request_is_https(request)
 
 
 def _customer_static_headers(response: Response, request: Request) -> Response:
@@ -390,7 +390,7 @@ def login(credentials: LoginRequest, request: Request):
         max_age=security.session_absolute_seconds(),
         httponly=True,
         samesite="lax",
-        secure=_customer_is_https(request) or cookie_secure(),
+        secure=cookie_secure_for(request),
         path="/",
     )
     return response
@@ -408,7 +408,7 @@ def logout(
             rmc_service.release_locks_for_owner(user.username, client_id)
         security.end_login_session(request.cookies.get(AUTH_COOKIE_NAME))
         server_db.add_audit("logout", user_id=user.user_id, username=user.username, client_ip=_client_ip(request))
-    secure = _customer_is_https(request) or cookie_secure()
+    secure = cookie_secure_for(request)
     # HTML form posts (customer dashboard) get a redirect; fetch() callers get 204.
     is_form = "form" in request.headers.get("content-type", "")
     response = RedirectResponse("/login", status_code=303) if is_form else Response(status_code=204)
@@ -450,20 +450,20 @@ def unlock_control(
         max_age=max(0, expires_at - int(time.time())),
         httponly=True,
         samesite="strict",
-        secure=cookie_secure(),
+        secure=cookie_secure_for(request),
         path="/",
     )
     return response
 
 
 @app.post("/lock-control")
-def lock_control(username: str = Depends(require_auth)):
+def lock_control(request: Request, username: str = Depends(require_auth)):
     response = Response(status_code=204)
     response.delete_cookie(
         key=CONTROL_COOKIE_NAME,
         httponly=True,
         samesite="strict",
-        secure=cookie_secure(),
+        secure=cookie_secure_for(request),
         path="/",
     )
     return response

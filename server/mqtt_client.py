@@ -197,19 +197,25 @@ def _handle_message(msg):
     """
     payload = msg.payload.decode()
 
-    if msg.topic == "ufameasy/session/reset":
-        state.clear_snapshots()
-        state.events.clear()
-        if mqtt_event_loop is not None:
-            future = asyncio.run_coroutine_threadsafe(
-                manager.broadcast({"type": "session_reset"}),
-                mqtt_event_loop,
-            )
-            future.add_done_callback(_log_broadcast_error)
-        print("[SESSION] Reset — cleared all snapshots")
-        return
-
     topic_parts = msg.topic.split("/")
+
+    # Session reset. Device-scoped (ufameasy/<device_id>/session/reset) clears
+    # only that machine. The legacy unscoped topic clears every machine; the
+    # broker ACL (deploy/mosquitto/acl) blocks it for machine accounts.
+    is_scoped_reset = len(topic_parts) == 4 and topic_parts[0] == "ufameasy" and topic_parts[2:] == ["session", "reset"]
+    if msg.topic == "ufameasy/session/reset" or is_scoped_reset:
+        reset_device = topic_parts[1] if is_scoped_reset else None
+        state.clear_snapshots(reset_device)
+        if reset_device is None:
+            state.events.clear()
+        message = {"type": "session_reset"}
+        if reset_device is not None:
+            message["device_id"] = reset_device  # dashboards drop other devices' events
+        if mqtt_event_loop is not None:
+            future = asyncio.run_coroutine_threadsafe(manager.broadcast(message), mqtt_event_loop)
+            future.add_done_callback(_log_broadcast_error)
+        print(f"[SESSION] Reset — cleared snapshots for {reset_device or 'all devices'}")
+        return
 
     if len(topic_parts) >= 3 and topic_parts[0] == "ufameasy":
         device_id = topic_parts[1]
