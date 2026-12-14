@@ -285,7 +285,8 @@ _CUSTOMER_CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
     "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
-_PUBLIC_CUSTOMER_ASSETS = {"/customer-assets/login.css", "/customer-assets/login.js"}
+_PUBLIC_CUSTOMER_ASSETS = {"/customer-assets/login.css", "/customer-assets/login.js",
+                           "/customer-assets/unnati.svg"}
 
 
 def _is_customer_path(path: str) -> bool:

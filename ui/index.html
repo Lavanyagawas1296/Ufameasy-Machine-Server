@@ -11,35 +11,38 @@
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"></noscript>
   <style>
     :root {
-      --bg: #060d17;
-      --panel: #0b1726;
-      --panel2: #102136;
-      --panel3: #142842;
-      --border: #172d47;
-      --border-light: #203c5d;
-      --text: #e8f2fc;
-      --muted: #829ab1;
-      --accent: #25b9f0;
-      --accent-soft: rgba(37, 185, 240, 0.12);
-      --accent-dark: #1281b3;
-      --green: #1fda86;
-      --green-soft: rgba(31, 218, 134, 0.14);
-      --red: #ff5c72;
-      --red-soft: rgba(255, 92, 114, 0.14);
-      --yellow: #f5b942;
-      --yellow-soft: rgba(245, 185, 66, 0.14);
-      --purple: #9d7cfd;
+      color-scheme: light;
+      --bg: #f4f6fa;
+      --panel: #ffffff;
+      --panel2: #f7f9fc;
+      --panel3: #eef2f7;
+      --border: #e4e9f0;
+      --border-light: #d5dde8;
+      --text: #1f2a37;
+      --heading: #0f172a;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.10);
+      --accent-dark: #1d4ed8;
+      --green: #16a34a;
+      --green-soft: rgba(22, 163, 74, 0.12);
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.10);
+      --yellow: #d97706;
+      --yellow-soft: rgba(217, 119, 6, 0.12);
+      --purple: #7c3aed;
       --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
       --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      --shadow-sm: 0 2px 6px rgba(0,0,0,0.25);
-      --shadow-md: 0 6px 18px rgba(0,0,0,0.35);
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.06);
+      --shadow-md: 0 10px 30px rgba(15, 23, 42, 0.08);
+      --radius: 14px;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
     body {
-      background: #060d17;
-      background-image: radial-gradient(circle at 80% -20%, #0f243d 0%, #060d17 65%);
+      background: var(--bg);
+      background-image: radial-gradient(1200px 600px at 100% -10%, #e8efff 0%, rgba(244, 246, 250, 0) 60%);
       color: var(--text);
       font-family: var(--font-ui);
       min-height: 100vh;
@@ -57,7 +60,7 @@
 
     /* Sidebar */
     .sidebar {
-      background: #071220;
+      background: #ffffff;
       border-right: 1px solid var(--border);
       padding: 16px 12px;
       display: flex;
@@ -79,13 +82,13 @@
     .brand img {
       width: 28px;
       height: 28px;
-      filter: drop-shadow(0 0 8px rgba(37,185,240,0.4));
+      filter: none;
     }
 
     .brand-title {
       font-size: 15px;
       font-weight: 800;
-      color: #fff;
+      color: var(--heading);
       letter-spacing: -0.02em;
     }
     .brand-title span { color: var(--accent); }
@@ -106,9 +109,9 @@
     .side-nav button {
       border: 0;
       background: transparent;
-      color: #9ab0c7;
+      color: #475569;
       text-align: left;
-      border-radius: 6px;
+      border-radius: 10px;
       padding: 10px 12px;
       font: 600 13px var(--font-ui);
       cursor: pointer;
@@ -127,15 +130,15 @@
 
     .side-nav button:hover {
       background: var(--panel2);
-      color: #fff;
+      color: var(--heading);
     }
     .side-nav button:hover svg { opacity: 1; }
 
     .side-nav button.active {
-      background: #113354;
-      color: #fff;
-      border-left-color: var(--accent);
-      box-shadow: inset 0 0 12px rgba(37,185,240,0.15);
+      background: var(--accent-soft);
+      color: var(--accent-dark);
+      border-left-color: transparent;
+      box-shadow: none;
     }
     .side-nav button.active svg {
       opacity: 1;
@@ -146,7 +149,7 @@
       margin-top: auto;
       padding: 12px;
       border-radius: 6px;
-      background: #081627;
+      background: var(--panel2);
       border: 1px solid var(--border);
       font-size: 11px;
       color: var(--muted);
@@ -166,7 +169,7 @@
       height: 8px;
       border-radius: 50%;
       background: var(--green);
-      box-shadow: 0 0 8px rgba(31, 218, 134, 0.7);
+      box-shadow: 0 0 8px rgba(22, 163, 74, 0.7);
       animation: pulse 2s infinite;
     }
 
@@ -186,8 +189,8 @@
     .topbar {
       height: 58px;
       padding: 0 24px;
-      background: rgba(8, 19, 33, 0.94);
-      backdrop-filter: blur(10px);
+      background: rgba(255, 255, 255, 0.85);
+      backdrop-filter: saturate(180%) blur(12px);
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
@@ -242,14 +245,14 @@
       border-radius: 20px;
       font-size: 12px;
       font-weight: 600;
-      background: rgba(31, 218, 134, 0.1);
-      border: 1px solid rgba(31, 218, 134, 0.25);
+      background: rgba(22, 163, 74, 0.1);
+      border: 1px solid rgba(22, 163, 74, 0.25);
       color: var(--green);
     }
 
     .topbar-status-badge.disconnected {
-      background: rgba(255, 92, 114, 0.1);
-      border-color: rgba(255, 92, 114, 0.25);
+      background: rgba(220, 38, 38, 0.1);
+      border-color: rgba(220, 38, 38, 0.25);
       color: var(--red);
     }
 
@@ -293,7 +296,7 @@
       width: 28px;
       height: 28px;
       border-radius: 50%;
-      background: linear-gradient(135deg, #1c4d79, #0e273f);
+      background: linear-gradient(135deg, #3b82f6, #1d4ed8);
       border: 1px solid var(--border-light);
       display: grid;
       place-items: center;
@@ -364,7 +367,7 @@
       font-family: var(--font-mono);
       font-size: 18px;
       font-weight: 700;
-      color: #fff;
+      color: var(--heading);
       margin: 4px 0 2px;
       white-space: nowrap;
       overflow: hidden;
@@ -383,7 +386,7 @@
     .kpi-bar-wrap {
       width: 100%;
       height: 5px;
-      background: #14283f;
+      background: var(--panel3);
       border-radius: 10px;
       margin-top: 6px;
       overflow: hidden;
@@ -392,7 +395,7 @@
     .kpi-bar-fill {
       height: 100%;
       width: 0%;
-      background: linear-gradient(90deg, #25b9f0, #1fda86);
+      background: linear-gradient(90deg, #2563eb, #16a34a);
       border-radius: 10px;
       transition: width 0.3s ease;
     }
@@ -413,30 +416,30 @@
     .status-pill.on {
       background: var(--green-soft);
       color: var(--green);
-      border: 1px solid rgba(31, 218, 134, 0.3);
+      border: 1px solid rgba(22, 163, 74, 0.3);
     }
 
     .status-pill.off {
       background: var(--red-soft);
       color: var(--red);
-      border: 1px solid rgba(255, 92, 114, 0.25);
+      border: 1px solid rgba(220, 38, 38, 0.25);
     }
 
     body.machine-offline .pos-axis-val, body.machine-offline .ind-item { opacity: .45; filter: grayscale(1); }
     .user-chip { display: flex; align-items: center; gap: 8px; }
     .user-chip-text { display: flex; flex-direction: column; line-height: 1.15; }
-    .user-chip-text strong { font-size: 12px; color: #fff; }
-    .user-chip-text span { font-size: 10px; color: #a9b8c8; }
-    .status-pill.run { background: rgba(37,185,240,.12); color: var(--accent); border: 1px solid rgba(37,185,240,.35); }
-    .status-pill.warn { background: rgba(255,184,77,.12); color: #ffb84d; border: 1px solid rgba(255,184,77,.35); }
-    .status-pill.muted { background: rgba(140,160,180,.12); color: #a9b8c8; border: 1px solid rgba(140,160,180,.3); }
+    .user-chip-text strong { font-size: 12px; color: var(--heading); }
+    .user-chip-text span { font-size: 10px; color: var(--muted); }
+    .status-pill.run { background: rgba(37, 99, 235,.12); color: var(--accent); border: 1px solid rgba(37, 99, 235,.35); }
+    .status-pill.warn { background: rgba(217, 119, 6,.12); color: #d97706; border: 1px solid rgba(217, 119, 6,.35); }
+    .status-pill.muted { background: var(--panel3); color: var(--muted); border: 1px solid var(--border); }
 
     /* G-code job settings (History) */
     .gp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; padding: 14px; }
     .gp-section h4 { margin: 0 0 8px; font-size: 11px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: .06em; }
     .gp-section dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 0; font-size: 12px; }
-    .gp-section dt { color: #b8c7d6; }
-    .gp-section dd { margin: 0; color: #fff; font-family: var(--font-mono); text-align: right; }
+    .gp-section dt { color: var(--muted); }
+    .gp-section dd { margin: 0; color: var(--heading); font-family: var(--font-mono); text-align: right; }
 
     /* Center Grid (Camera + Status Panels) */
     .center-grid {
@@ -483,7 +486,7 @@
       align-items: center;
       gap: 5px;
       padding: 2px 8px;
-      background: #c5283d;
+      background: var(--red);
       color: #fff;
       border-radius: 4px;
       font-size: 10px;
@@ -503,7 +506,7 @@
     /* Camera Idle State */
     .camera-idle-view {
       min-height: 340px;
-      background: radial-gradient(circle at 50% 45%, #0f243b 0%, #081525 55%, #060d17 100%);
+      background: radial-gradient(circle at 50% 45%, #ffffff 0%, #f3f6fb 60%, #eaeff6 100%);
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -515,19 +518,19 @@
     .idle-icon-ring {
       width: 64px;
       height: 64px;
-      border: 1px dashed #204163;
+      border: 1px dashed var(--border-light);
       border-radius: 50%;
       display: grid;
       place-items: center;
       margin-bottom: 14px;
       color: var(--muted);
-      background: rgba(16, 33, 54, 0.4);
+      background: var(--panel3);
     }
 
     .idle-title {
       font-size: 16px;
       font-weight: 700;
-      color: #fff;
+      color: var(--heading);
       margin-bottom: 6px;
     }
 
@@ -558,30 +561,30 @@
 
     .action-btn:hover {
       border-color: var(--accent);
-      color: #fff;
-      background: #152d47;
+      color: var(--heading);
+      background: var(--panel3);
     }
 
     .action-btn.primary {
-      background: #1182b8;
-      border-color: #1598d6;
+      background: var(--accent);
+      border-color: var(--accent-dark);
       color: #fff;
-      box-shadow: 0 2px 8px rgba(21, 152, 214, 0.3);
+      box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
     }
 
     .action-btn.primary:hover {
-      background: #0f73a3;
-      border-color: #17a2e4;
+      background: var(--accent-dark);
+      border-color: var(--accent-dark);
     }
 
     .action-btn.danger {
-      background: rgba(255, 92, 114, 0.15);
-      border-color: rgba(255, 92, 114, 0.3);
+      background: rgba(220, 38, 38, 0.15);
+      border-color: rgba(220, 38, 38, 0.3);
       color: var(--red);
     }
 
     .action-btn.danger:hover {
-      background: rgba(255, 92, 114, 0.25);
+      background: rgba(220, 38, 38, 0.25);
     }
 
     /* Camera Live Frame */
@@ -607,7 +610,7 @@
       display: grid;
       place-items: center;
       color: var(--muted);
-      background: radial-gradient(circle, #0e2034, #050b14);
+      background: radial-gradient(circle, #f7f9fc, #e9eef5);
       font-size: 13px;
     }
 
@@ -658,7 +661,7 @@
       position: absolute;
       top: 10px;
       right: 10px;
-      background: rgba(8, 23, 37, 0.75);
+      background: rgba(255, 255, 255, 0.85);
       backdrop-filter: blur(4px);
       border: 1px solid var(--border);
       border-radius: 6px;
@@ -674,9 +677,9 @@
       z-index: 10;
     }
     .cam-overlay-btn:hover {
-      background: rgba(37, 185, 240, 0.25);
+      background: rgba(37, 99, 235, 0.25);
       border-color: var(--accent);
-      color: #fff;
+      color: var(--heading);
     }
 
     /* Right Side Stack */
@@ -721,7 +724,7 @@
       height: 8px;
       border-radius: 50%;
       background: var(--green);
-      box-shadow: 0 0 8px rgba(31, 218, 134, 0.6);
+      box-shadow: 0 0 8px rgba(22, 163, 74, 0.6);
     }
 
     .pos-mode-select {
@@ -762,7 +765,7 @@
     .pos-axis-val {
       font-size: 18px;
       font-weight: 700;
-      color: #fff;
+      color: var(--heading);
       letter-spacing: 0.02em;
     }
 
@@ -791,17 +794,17 @@
       width: 7px;
       height: 7px;
       border-radius: 50%;
-      background: #3a4d61;
+      background: #cbd5e1;
       transition: all 0.2s;
     }
 
     .ind-item.active {
-      color: #fff;
+      color: var(--heading);
     }
 
     .ind-item.active .ind-dot {
       background: var(--green);
-      box-shadow: 0 0 7px rgba(31, 218, 134, 0.8);
+      box-shadow: 0 0 7px rgba(22, 163, 74, 0.8);
     }
 
     /* Key Equipment Status Grid */
@@ -812,7 +815,7 @@
     }
 
     .equip-item {
-      background: #091726;
+      background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 10px 6px;
@@ -830,7 +833,7 @@
       border-radius: 6px;
       display: grid;
       place-items: center;
-      background: #0d2238;
+      background: var(--accent-soft);
     }
 
     .equip-name {
@@ -880,10 +883,10 @@
       font-family: var(--font-mono);
       font-size: 12px;
       font-weight: 700;
-      color: #fff;
+      color: var(--accent-dark);
       padding: 2px 7px;
-      border-radius: 4px;
-      background: #0e2238;
+      border-radius: 6px;
+      background: var(--accent-soft);
       border: 1px solid var(--border-light);
     }
 
@@ -901,7 +904,7 @@
     }
 
     .telemetry-gridline {
-      stroke: #172d47;
+      stroke: #e4e9f0;
       stroke-width: 1;
     }
 
@@ -918,7 +921,7 @@
       padding: 10px 14px;
       font-family: var(--font-mono);
       font-size: 12px;
-      background: #081423;
+      background: var(--panel2);
     }
 
     .events-list {
@@ -944,7 +947,7 @@
       height: 200px;
       overflow-y: auto;
       padding: 12px 14px;
-      background: #081423;
+      background: var(--panel2);
     }
 
     .live-grid {
@@ -955,8 +958,8 @@
     }
 
     .live-grid-item {
-      background: #0c1d30;
-      border: 1px solid #163250;
+      background: var(--panel2);
+      border: 1px solid var(--border);
       border-radius: 5px;
       padding: 8px 10px;
     }
@@ -971,7 +974,7 @@
     .live-grid-item .v {
       font-size: 13px;
       font-weight: 700;
-      color: #fff;
+      color: var(--heading);
     }
 
     /* Dedicated Subpages Common Header */
@@ -987,7 +990,7 @@
     .page-header-text h1 {
       font-size: 22px;
       font-weight: 800;
-      color: #fff;
+      color: var(--heading);
       letter-spacing: -0.02em;
     }
 
@@ -1088,11 +1091,11 @@
     }
 
     tbody tr:hover {
-      background: rgba(37, 185, 240, 0.04);
+      background: rgba(37, 99, 235, 0.04);
     }
 
     .domain-row th {
-      background: rgba(37, 185, 240, 0.08);
+      background: rgba(37, 99, 235, 0.08);
       color: var(--accent);
       font-size: 12px;
       text-transform: none;
@@ -1145,7 +1148,7 @@
       font-family: var(--font-mono);
       font-size: 14px;
       font-weight: 700;
-      color: #fff;
+      color: var(--heading);
     }
 
     .session-meta {
@@ -1171,18 +1174,18 @@
     }
     .session-view-btn:hover {
       background: var(--accent);
-      color: #000;
+      color: #fff;
     }
     .session-view-btn.active {
       background: var(--accent);
-      color: #000;
+      color: #fff;
     }
 
     /* History inline params panel */
     .hist-params-panel {
       display: none;
       margin-top: 16px;
-      background: #07192b;
+      background: var(--panel2);
       border: 1px solid var(--accent);
       border-radius: 10px;
       overflow: hidden;
@@ -1199,7 +1202,7 @@
       justify-content: space-between;
       padding: 12px 18px;
       border-bottom: 1px solid var(--border);
-      background: #0b2033;
+      background: var(--panel2);
     }
     .hist-panel-title {
       font-size: 13px;
@@ -1220,7 +1223,7 @@
       border-radius: 4px;
       transition: color 0.15s;
     }
-    .hist-panel-close:hover { color: #fff; }
+    .hist-panel-close:hover { color: var(--heading); }
     .hist-panel-body {
       padding: 12px 0;
       max-height: 420px;
@@ -1242,17 +1245,17 @@
       letter-spacing: .04em;
       position: sticky;
       top: 0;
-      background: #07192b;
+      background: var(--panel2);
       z-index: 1;
     }
     .hist-panel-table td {
       padding: 5px 14px;
-      border-bottom: 1px solid #0d2438;
-      color: #c9d8e8;
+      border-bottom: 1px solid var(--border);
+      color: var(--text);
     }
-    .hist-panel-table tr:hover td { background: #0e2034; }
+    .hist-panel-table tr:hover td { background: var(--panel3); }
     .hist-panel-table .hpt-id  { font-family: var(--font-mono); color: var(--accent); font-size: 11px; }
-    .hist-panel-table .hpt-val { font-family: var(--font-mono); font-weight: 700; color: #fff; }
+    .hist-panel-table .hpt-val { font-family: var(--font-mono); font-weight: 700; color: var(--heading); }
     .hist-panel-table .hpt-slice { font-family: var(--font-mono); color: var(--muted); font-size: 11px; }
     .hist-panel-empty { padding: 24px; text-align: center; color: var(--muted); font-size: 13px; }
 
@@ -1274,7 +1277,7 @@
       border: 1px solid var(--border);
       border-radius: 6px;
       background: var(--panel2);
-      color: #fff;
+      color: var(--heading);
       font-family: var(--font-mono);
       font-size: 13px;
       width: 220px;
@@ -1290,7 +1293,7 @@
     }
 
     .recording-card {
-      background: #091726;
+      background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 12px 14px;
@@ -1300,14 +1303,14 @@
 
     .recording-card:hover, .recording-card.active {
       border-color: var(--accent);
-      background: #0e2238;
+      background: var(--accent-soft);
     }
 
     .recording-title {
       font-family: var(--font-mono);
       font-weight: 700;
       font-size: 12px;
-      color: #fff;
+      color: var(--heading);
       margin-bottom: 4px;
       word-break: break-all;
     }
@@ -1361,7 +1364,7 @@
       font-family: var(--font-mono);
       font-size: 22px;
       font-weight: 800;
-      color: #fff;
+      color: var(--heading);
     }
 
     .diff-card .change {
@@ -1418,9 +1421,9 @@
       right: 20px;
       bottom: 20px;
       padding: 10px 16px;
-      border-radius: 6px;
-      background: var(--panel2);
-      border: 1px solid var(--border-light);
+      border-radius: 10px;
+      background: #0f172a;
+      border: 1px solid #0f172a;
       color: #fff;
       font-size: 13px;
       box-shadow: var(--shadow-md);
@@ -1438,7 +1441,7 @@
     .toast.error {
       border-color: var(--red);
       color: var(--red);
-      background: rgba(255,92,114,0.15);
+      background: rgba(220, 38, 38,0.15);
     }
 
     /* Control Panel Page Styles */
@@ -1458,7 +1461,7 @@
       border-radius: 8px;
       padding: 24px 16px;
       text-align: center;
-      background: rgba(11, 23, 38, 0.5);
+      background: var(--panel2);
       cursor: pointer;
       transition: all 0.2s ease;
       display: flex;
@@ -1469,7 +1472,7 @@
     }
     .cp-dropzone:hover, .cp-dropzone.dragover {
       border-color: var(--accent);
-      background: rgba(37, 185, 240, 0.08);
+      background: rgba(37, 99, 235, 0.08);
     }
     .cp-dropzone-icon {
       width: 44px;
@@ -1504,7 +1507,7 @@
     .cp-meta-item .val {
       font-size: 13px;
       font-weight: 700;
-      color: #fff;
+      color: var(--heading);
     }
     .cp-actions-bar {
       display: flex;
@@ -1531,14 +1534,14 @@
       cursor: not-allowed;
       filter: grayscale(1);
     }
-    .cp-btn-start { background: var(--green); color: #000; }
-    .cp-btn-start:hover:not(:disabled) { background: #26f296; transform: translateY(-1px); }
-    .cp-btn-pause { background: var(--yellow); color: #000; }
-    .cp-btn-pause:hover:not(:disabled) { background: #ffd066; transform: translateY(-1px); }
-    .cp-btn-resume { background: var(--accent); color: #000; }
-    .cp-btn-resume:hover:not(:disabled) { background: #45c5f3; transform: translateY(-1px); }
+    .cp-btn-start { background: var(--green); color: #fff; }
+    .cp-btn-start:hover:not(:disabled) { background: #22c55e; transform: translateY(-1px); }
+    .cp-btn-pause { background: var(--yellow); color: #fff; }
+    .cp-btn-pause:hover:not(:disabled) { background: #b45309; transform: translateY(-1px); }
+    .cp-btn-resume { background: var(--accent); color: #fff; }
+    .cp-btn-resume:hover:not(:disabled) { background: #3b82f6; transform: translateY(-1px); }
     .cp-btn-abort { background: var(--red); color: #fff; }
-    .cp-btn-abort:hover:not(:disabled) { background: #ff7588; transform: translateY(-1px); }
+    .cp-btn-abort:hover:not(:disabled) { background: #ef4444; transform: translateY(-1px); }
     .cp-btn-reset { background: var(--panel2); color: var(--text); border: 1px solid var(--border-light); }
     .cp-btn-reset:hover:not(:disabled) { background: var(--border-light); }
     .cp-progress-wrap {
@@ -1549,7 +1552,7 @@
       font-family: var(--font-mono);
       font-size: 12px;
       color: var(--accent);
-      background: #081627;
+      background: var(--panel2);
       border: 1px solid var(--border);
       border-radius: 4px;
       padding: 5px 12px;
@@ -1574,14 +1577,14 @@
       font-weight: 600;
     }
     .rmc-offline-banner {
-      background: rgba(255, 92, 114, 0.12);
+      background: rgba(220, 38, 38, 0.12);
       border: 1px solid var(--red);
-      color: #ff8595;
+      color: #ef4444;
     }
     .rmc-locked-banner {
-      background: rgba(245, 185, 66, 0.12);
+      background: rgba(217, 119, 6, 0.12);
       border: 1px solid var(--yellow);
-      color: #ffd066;
+      color: #b45309;
     }
     .rmc-meta-grid {
       display: grid;
@@ -1610,7 +1613,7 @@
     .rmc-meta-item .val {
       font-size: 13px;
       font-weight: 700;
-      color: #fff;
+      color: var(--heading);
       word-break: break-all;
     }
     .rmc-tag {
@@ -1624,17 +1627,17 @@
       white-space: nowrap;
     }
     .rmc-tag.tag-busy {
-      background: rgba(245, 185, 66, 0.15);
+      background: rgba(217, 119, 6, 0.15);
       color: var(--yellow);
-      border: 1px solid rgba(245, 185, 66, 0.4);
+      border: 1px solid rgba(217, 119, 6, 0.4);
     }
     .rmc-tag.tag-ask {
-      background: rgba(37, 185, 240, 0.15);
+      background: rgba(37, 99, 235, 0.15);
       color: var(--accent);
-      border: 1px solid rgba(37, 185, 240, 0.4);
+      border: 1px solid rgba(37, 99, 235, 0.4);
     }
     .rmc-tag.tag-off {
-      background: rgba(130, 154, 177, 0.15);
+      background: var(--panel3);
       color: var(--muted);
       border: 1px solid var(--border);
     }
@@ -1661,9 +1664,9 @@
       user-select: none;
     }
     .rmc-btn:disabled {
-      background: #1a2a3a !important;
-      color: #6b7f93 !important;
-      border: 1px solid #24384c !important;
+      background: var(--panel3) !important;
+      color: #94a3b8 !important;
+      border: 1px solid var(--border) !important;
       opacity: 0.6;
       cursor: not-allowed;
       filter: grayscale(0.8);
@@ -1680,26 +1683,26 @@
     }
     .rmc-btn-start {
       background: var(--green);
-      color: #000;
+      color: #fff;
     }
     .rmc-btn-start:hover:not(:disabled) {
-      background: #26f296;
+      background: #22c55e;
       transform: translateY(-1px);
     }
     .rmc-btn-pause {
       background: var(--yellow);
-      color: #000;
+      color: #fff;
     }
     .rmc-btn-pause:hover:not(:disabled) {
-      background: #ffd066;
+      background: #b45309;
       transform: translateY(-1px);
     }
     .rmc-btn-resume {
       background: var(--accent);
-      color: #000;
+      color: #fff;
     }
     .rmc-btn-resume:hover:not(:disabled) {
-      background: #45c5f3;
+      background: #3b82f6;
       transform: translateY(-1px);
     }
     .rmc-btn-stop {
@@ -1707,7 +1710,7 @@
       color: #fff;
     }
     .rmc-btn-stop:hover:not(:disabled) {
-      background: #ff7588;
+      background: #ef4444;
       transform: translateY(-1px);
     }
     .rmc-btn.pending {
@@ -1718,7 +1721,7 @@
       50% { opacity: 0.65; }
     }
     .rmc-timeline-wrap {
-      background: #081627;
+      background: var(--panel2);
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 16px;
@@ -1762,8 +1765,8 @@
     .rmc-timeline-step.active .rmc-step-dot {
       background: var(--accent);
       border-color: #fff;
-      color: #000;
-      box-shadow: 0 0 10px rgba(37, 185, 240, 0.6);
+      color: #fff;
+      box-shadow: 0 0 10px rgba(37, 99, 235, 0.6);
     }
     .rmc-timeline-step.active .rmc-step-label {
       color: var(--accent);
@@ -1772,7 +1775,7 @@
     .rmc-timeline-step.done .rmc-step-dot {
       background: var(--green);
       border-color: var(--green);
-      color: #000;
+      color: #fff;
     }
     .rmc-timeline-step.done .rmc-step-label {
       color: var(--green);
@@ -1820,7 +1823,7 @@
       letter-spacing: 0.05em;
       color: var(--muted);
       border-bottom: 1px solid var(--border);
-      background: rgba(16, 33, 54, 0.4);
+      background: var(--panel3);
     }
     .rmc-audit-table td {
       padding: 10px 14px;
@@ -1828,21 +1831,22 @@
       color: var(--text);
     }
     .rmc-audit-table tr:hover td {
-      background: rgba(37, 185, 240, 0.04);
+      background: rgba(37, 99, 235, 0.04);
     }
     .rmc-modal-overlay {
       display: none;
       position: fixed;
       inset: 0;
       z-index: 9999;
-      background: rgba(0, 5, 15, 0.75);
+      background: rgba(15, 23, 42, 0.35);
+      backdrop-filter: blur(4px);
       backdrop-filter: blur(4px);
       align-items: center;
       justify-content: center;
       padding: 16px;
     }
     .rmc-modal-box {
-      background: linear-gradient(145deg, #0b1e30, #061525);
+      background: #ffffff;
       border: 1px solid var(--border-light);
       border-radius: 14px;
       padding: 24px;
@@ -1851,7 +1855,7 @@
       max-height: 90vh;
       display: flex;
       flex-direction: column;
-      box-shadow: 0 24px 64px rgba(0,0,0,0.6), 0 0 0 1px rgba(37,185,240,0.15);
+      box-shadow: 0 24px 64px rgba(15, 23, 42, 0.18), 0 0 0 1px var(--border);
       animation: ipModalIn .22s cubic-bezier(.22,1,.36,1);
     }
     .rmc-modal-head {
@@ -1865,7 +1869,7 @@
     .rmc-modal-head h3 {
       font-size: 16px;
       font-weight: 700;
-      color: #fff;
+      color: var(--heading);
       display: flex;
       align-items: center;
       gap: 8px;
@@ -1881,7 +1885,7 @@
       border-radius: 4px;
     }
     .rmc-modal-close:hover {
-      color: #fff;
+      color: var(--heading);
       background: var(--panel2);
     }
     .rmc-tabs {
@@ -1930,7 +1934,7 @@
       background: var(--panel2);
     }
     .rmc-file-item.selected {
-      background: rgba(37, 185, 240, 0.12);
+      background: rgba(37, 99, 235, 0.12);
       border-left: 3px solid var(--accent);
     }
     .rmc-stage-bar {
@@ -1955,7 +1959,7 @@
     }
     .rmc-upload-dropzone:hover, .rmc-upload-dropzone.dragover {
       border-color: var(--accent);
-      background: rgba(37, 185, 240, 0.08);
+      background: rgba(37, 99, 235, 0.08);
     }
     .rmc-upload-progress {
       height: 4px;
@@ -2002,7 +2006,7 @@
     .mobile-brand-logo img {
       width: 26px;
       height: 26px;
-      filter: drop-shadow(0 0 6px rgba(37, 185, 240, 0.4));
+      filter: drop-shadow(0 0 6px rgba(37, 99, 235, 0.4));
     }
 
     /* ==========================================================================
@@ -2139,10 +2143,11 @@
         right: 0;
         height: calc(56px + env(safe-area-inset-bottom, 0px));
         padding-bottom: env(safe-area-inset-bottom, 0px);
-        background: rgba(7, 18, 32, 0.98);
+        background: rgba(255, 255, 255, 0.96);
+        backdrop-filter: blur(12px);
         backdrop-filter: blur(14px);
         border-top: 1px solid var(--border);
-        box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.45);
+        box-shadow: 0 -4px 20px rgba(15, 23, 42, 0.08);
         z-index: 1000;
       }
       .mobile-bottom-nav button {
@@ -2495,6 +2500,26 @@
     /* Parameters are shown per completed job from History, not as a live tab. */
     .side-nav button[data-view="params"],
     .mobile-bottom-nav button[data-view="params"] { display: none !important; }
+
+    /* ---- Light theme polish: soft cards, rounded controls, calm scrollbars ---- */
+    .kpi-card, .camera-card, .panel-card, .telemetry-card, .recording-card, .diff-card,
+    .side-footer, .rmc-modal-box {
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+    }
+    .kpi-card:hover, .telemetry-card:hover { box-shadow: var(--shadow-md); border-color: var(--border); }
+    .card-head { background: var(--panel); }
+    .action-btn { border-radius: 10px; background: var(--panel); box-shadow: var(--shadow-sm); }
+    .action-btn.primary { box-shadow: 0 1px 2px rgba(37, 99, 235, 0.25); }
+    input, select, textarea { color-scheme: light; }
+    * { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+    ::-webkit-scrollbar { width: 10px; height: 10px; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; border: 2px solid var(--bg); }
+    ::-webkit-scrollbar-track { background: transparent; }
+    /* Offline is not good news: grey, not green. */
+    body.machine-offline .pos-conn-indicator,
+    body.machine-offline .side-footer .status-row { color: var(--muted); }
+    body.machine-offline .pos-conn-indicator .pos-dot { box-shadow: none; }
   </style>
 </head>
 <body>
@@ -2797,7 +2822,7 @@
 
                 <!-- PF Gas -->
                 <div class="equip-item">
-                  <div class="equip-icon" style="color:#38bdf8;">
+                  <div class="equip-icon" style="color:#0284c7;">
                     <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/><line x1="12" y1="10" x2="12" y2="16"/><line x1="9" y1="13" x2="15" y2="13"/></svg>
                   </div>
                   <div class="equip-name">PF Gas</div>
@@ -2813,7 +2838,7 @@
                 </div>
                 <!-- Light -->
                 <div class="equip-item">
-                  <div class="equip-icon" style="color:#fce080;">
+                  <div class="equip-icon" style="color:#ca8a04;">
                     <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><line x1="9" y1="18" x2="15" y2="18"/><line x1="10" y1="22" x2="14" y2="22"/><path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14"/></svg>
                   </div>
                   <div class="equip-name">Light</div>
@@ -3211,7 +3236,7 @@
         </div>
         <div class="trend-card-lg">
           <div class="head"><span>Powder Feeder Rate</span><span style="color:var(--muted);">[LIVE]</span></div>
-          <div class="v" id="hPowderBig" style="color:#fff;">--</div>
+          <div class="v" id="hPowderBig" style="color:var(--heading);">--</div>
           <svg id="hTrendPowder" class="chart-lg" viewBox="0 0 380 110" preserveAspectRatio="none"></svg>
         </div>
       </div>
@@ -3226,7 +3251,7 @@
             <span style="color:var(--yellow);font-weight:700;">&#9644; Melt Pool High</span>
           </div>
         </div>
-        <div class="panel-body" style="background:#081423;">
+        <div class="panel-body" style="background:var(--panel2);">
           <svg id="hMultiTrend" style="width:100%;height:150px;display:block;" viewBox="0 0 600 130" preserveAspectRatio="none"></svg>
         </div>
       </div>
@@ -3288,7 +3313,7 @@
       <div><h3 id="rmcControlUnlockTitle">Unlock Machine Controls</h3><p>Enter your login password to enable hazardous RMC actions.</p></div>
     </div>
     <form id="rmcControlUnlockForm">
-      <input id="rmcControlPassword" type="password" autocomplete="current-password" placeholder="Your login password" style="width:100%;box-sizing:border-box;padding:10px;margin:10px 0;background:#07192b;border:1px solid var(--border);border-radius:6px;color:#fff;">
+      <input id="rmcControlPassword" type="password" autocomplete="current-password" placeholder="Your login password" style="width:100%;box-sizing:border-box;padding:10px;margin:10px 0;background:#fff;border:1px solid var(--border);border-radius:8px;color:var(--heading);">
       <div id="rmcControlUnlockError" style="min-height:18px;color:var(--red);font-size:12px;"></div>
       <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px;"><button class="action-btn" id="rmcControlUnlockCancel" type="button">Cancel</button><button class="action-btn primary" type="submit">Unlock</button></div>
     </form>
@@ -3317,7 +3342,7 @@
       <input type="file" id="rmcServerFileInput" accept=".gcode,.nc" style="display:none;">
       <div id="rmcServerDropzone" class="rmc-upload-dropzone" tabindex="0" role="button" aria-label="Upload G-code file" style="cursor:pointer;">
         <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="margin-bottom:4px;color:var(--accent);"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-        <div style="font-size:13px;font-weight:600;color:#fff;">Drag &amp; drop file here, or <button type="button" id="rmcBrowseBtn" class="action-btn primary" style="display:inline-flex;align-items:center;padding:2px 10px;font-size:12px;margin-left:4px;cursor:pointer;">Browse</button></div>
+        <div style="font-size:13px;font-weight:600;color:var(--heading);">Drag &amp; drop file here, or <button type="button" id="rmcBrowseBtn" class="action-btn primary" style="display:inline-flex;align-items:center;padding:2px 10px;font-size:12px;margin-left:4px;cursor:pointer;">Browse</button></div>
         <div style="font-size:11px;color:var(--muted);margin-top:2px;">Supported: .gcode, .nc (Max 200 MB)</div>
         <div id="rmcUploadProgressBar" class="rmc-upload-progress">
           <div id="rmcUploadProgressFill" class="rmc-upload-progress-fill"></div>
@@ -3663,7 +3688,7 @@
     if (eventsCount) eventsCount.textContent = `${eventCounter} events`;
     const li = document.createElement('li');
     const time = new Date().toTimeString().split(' ')[0];
-    li.innerHTML = `<span class="ev-time">[${time}]</span> <span style="color:#fff;font-weight:600;">${type}</span> ${detail ? `<span style="color:var(--muted);">${detail}</span>` : ''}`;
+    li.innerHTML = `<span class="ev-time">[${time}]</span> <span style="color:var(--heading);font-weight:600;">${type}</span> ${detail ? `<span style="color:var(--muted);">${detail}</span>` : ''}`;
     eventsList.appendChild(li);
     if (eventsList.children.length > 80) eventsList.removeChild(eventsList.firstChild);
   }
@@ -3717,10 +3742,10 @@
     const sideText = document.getElementById('sideMachineText');
     const sideDot = document.getElementById('sideMachineDot');
     if (sideText) sideText.textContent = online ? 'Machine online' : 'Machine offline';
-    if (sideDot) sideDot.style.background = online ? 'var(--green)' : '#6b7f93';
+    if (sideDot) sideDot.style.background = online ? 'var(--green)' : '#94a3b8';
     if (sideDot) sideDot.style.animation = online ? '' : 'none';
     if (posConnText) posConnText.textContent = online ? 'Machine online' : (st ? `Offline since ${getOfflineSinceTime(st)}` : 'Machine offline');
-    if (posConnDot) posConnDot.style.background = online ? 'var(--green)' : '#6b7f93';
+    if (posConnDot) posConnDot.style.background = online ? 'var(--green)' : '#94a3b8';
     if (!online) {
       ['X', 'Y', 'Z', 'B', 'C'].forEach(a => { const el = document.getElementById(`axis-${a}`); if (el) el.textContent = '—'; });
       ['rtLaser', 'rtGas', 'rtPfGas', 'rtPowder', 'rtLight'].forEach(id => {
@@ -3949,7 +3974,7 @@
     if (!svg) return;
     if (!pts.length) {
       if (valEl) valEl.textContent = emptyText || 'No data';
-      svg.innerHTML = '<line class="telemetry-gridline" x1="0" y1="42" x2="200" y2="42"></line><text x="100" y="28" text-anchor="middle" fill="#829ab1" font-size="10">Waiting for data</text>';
+      svg.innerHTML = '<line class="telemetry-gridline" x1="0" y1="42" x2="200" y2="42"></line><text x="100" y="28" text-anchor="middle" fill="#64748b" font-size="10">Waiting for data</text>';
       return;
     }
     const cur = pts[pts.length - 1];
@@ -4023,7 +4048,7 @@
       const svg = document.getElementById(svgId);
       if (!svg) return;
       if (!pts.length) {
-        svg.innerHTML = '<line x1="0" y1="55" x2="380" y2="55" stroke="#172d47"/><line x1="0" y1="95" x2="380" y2="95" stroke="#172d47"/><text x="190" y="60" text-anchor="middle" fill="#829ab1" font-size="11">Waiting for telemetry samples...</text>';
+        svg.innerHTML = '<line x1="0" y1="55" x2="380" y2="55" stroke="#e4e9f0"/><line x1="0" y1="95" x2="380" y2="95" stroke="#e4e9f0"/><text x="190" y="60" text-anchor="middle" fill="#64748b" font-size="11">Waiting for telemetry samples...</text>';
         return;
       }
       const min = Math.min(...pts), max = Math.max(...pts), range = max - min;
@@ -4033,25 +4058,25 @@
         const yFlat = 75;
         const label = pts[pts.length - 1].toFixed(1);
         coords = `5,${yFlat} 375,${yFlat}`;
-        svg.innerHTML = '<line x1="0" y1="55" x2="380" y2="55" stroke="#172d47"/>' +
-          '<line x1="0" y1="95" x2="380" y2="95" stroke="#172d47"/>' +
+        svg.innerHTML = '<line x1="0" y1="55" x2="380" y2="55" stroke="#e4e9f0"/>' +
+          '<line x1="0" y1="95" x2="380" y2="95" stroke="#e4e9f0"/>' +
           `<polyline fill="none" stroke="${strokeColor}" stroke-width="2.2" vector-effect="non-scaling-stroke" points="${coords}"/>` +
           `<text x="190" y="${yFlat - 6}" text-anchor="middle" fill="${strokeColor}" font-size="10" opacity="0.75">constant ${label}</text>`;
         return;
       }
       coords = pts.map((p, i) => ((i / Math.max(pts.length - 1, 1) * 370 + 5).toFixed(1)) + ',' + (95 - ((p - min) / range) * 85).toFixed(1)).join(' ');
-      svg.innerHTML = '<line x1="0" y1="55" x2="380" y2="55" stroke="#172d47"/><line x1="0" y1="95" x2="380" y2="95" stroke="#172d47"/><polyline fill="none" stroke="' + strokeColor + '" stroke-width="2.2" vector-effect="non-scaling-stroke" points="' + coords + '"></polyline>';
+      svg.innerHTML = '<line x1="0" y1="55" x2="380" y2="55" stroke="#e4e9f0"/><line x1="0" y1="95" x2="380" y2="95" stroke="#e4e9f0"/><polyline fill="none" stroke="' + strokeColor + '" stroke-width="2.2" vector-effect="non-scaling-stroke" points="' + coords + '"></polyline>';
     };
 
-    drawLg('hTrendLaser', lPts, '#25b9f0');
-    drawLg('hTrendFeed', fPts, '#1fda86');
-    drawLg('hTrendMelt', mPts, '#f5b942');
-    drawLg('hTrendPowder', pPts, '#9d7cfd');
+    drawLg('hTrendLaser', lPts, '#2563eb');
+    drawLg('hTrendFeed', fPts, '#16a34a');
+    drawLg('hTrendMelt', mPts, '#d97706');
+    drawLg('hTrendPowder', pPts, '#7c3aed');
 
     const mSvg = document.getElementById('hMultiTrend');
     if (mSvg) {
       if (!lPts.length && !fPts.length && !mPts.length) {
-        mSvg.innerHTML = '<line x1="0" y1="65" x2="600" y2="65" stroke="#172d47"/><text x="300" y="70" text-anchor="middle" fill="#829ab1" font-size="12">Live multi-sensor telemetry curve will appear during machine run</text>';
+        mSvg.innerHTML = '<line x1="0" y1="65" x2="600" y2="65" stroke="#e4e9f0"/><text x="300" y="70" text-anchor="middle" fill="#64748b" font-size="12">Live multi-sensor telemetry curve will appear during machine run</text>';
       } else {
         const makeCoords = (pts) => {
           if (!pts.length) return '';
@@ -4062,10 +4087,10 @@
           }
           return pts.map((p, i) => ((i / Math.max(pts.length - 1, 1) * 590 + 5).toFixed(1)) + ',' + (115 - ((p - min) / range) * 100).toFixed(1)).join(' ');
         };
-        mSvg.innerHTML = '<line x1="0" y1="40" x2="600" y2="40" stroke="#172d47" stroke-dasharray="4"/><line x1="0" y1="85" x2="600" y2="85" stroke="#172d47" stroke-dasharray="4"/>' +
-          (lPts.length ? '<polyline fill="none" stroke="#25b9f0" stroke-width="2" points="' + makeCoords(lPts) + '"/>' : '') +
-          (fPts.length ? '<polyline fill="none" stroke="#1fda86" stroke-width="2" points="' + makeCoords(fPts) + '"/>' : '') +
-          (mPts.length ? '<polyline fill="none" stroke="#f5b942" stroke-width="2" points="' + makeCoords(mPts) + '"/>' : '');
+        mSvg.innerHTML = '<line x1="0" y1="40" x2="600" y2="40" stroke="#e4e9f0" stroke-dasharray="4"/><line x1="0" y1="85" x2="600" y2="85" stroke="#e4e9f0" stroke-dasharray="4"/>' +
+          (lPts.length ? '<polyline fill="none" stroke="#2563eb" stroke-width="2" points="' + makeCoords(lPts) + '"/>' : '') +
+          (fPts.length ? '<polyline fill="none" stroke="#16a34a" stroke-width="2" points="' + makeCoords(fPts) + '"/>' : '') +
+          (mPts.length ? '<polyline fill="none" stroke="#d97706" stroke-width="2" points="' + makeCoords(mPts) + '"/>' : '');
       }
     }
   }
@@ -5106,7 +5131,7 @@
     if (rmcLockedByOtherBanner && rmcLockedByOtherText) {
       if (!stale && isLockedByOther) {
         rmcLockedByOtherBanner.style.display = "flex";
-        rmcLockedByOtherText.innerHTML = `Machine control is locked by <strong style="color:#fff;">${escapeHtml(lockedBy)}</strong>. Remote actions are disabled.`;
+        rmcLockedByOtherText.innerHTML = `Machine control is locked by <strong style="color:var(--heading);">${escapeHtml(lockedBy)}</strong>. Remote actions are disabled.`;
       } else {
         rmcLockedByOtherBanner.style.display = "none";
       }
@@ -5657,7 +5682,7 @@
     const fn = (rawFile && typeof rawFile === "object") ? (rawFile.name || rawFile.path || rawFile.file_id || "") : (rawFile || "Active File");
     showConfirmDialog(
       "Confirm Job Start",
-      `Are you sure you want to start executing <strong style="color:var(--accent);">${escapeHtml(fn)}</strong> on machine <strong style="color:#fff;">${escapeHtml(did)}</strong>?<br><br><span style="font-size:12px;color:var(--muted);">Verify that the machine build area is clear and inert gas flow is active.</span>`,
+      `Are you sure you want to start executing <strong style="color:var(--accent);">${escapeHtml(fn)}</strong> on machine <strong style="color:var(--heading);">${escapeHtml(did)}</strong>?<br><br><span style="font-size:12px;color:var(--muted);">Verify that the machine build area is clear and inert gas flow is active.</span>`,
       () => issueRmcCommand("start", {})
     );
   });
@@ -5678,7 +5703,7 @@
     const fn = (rawFile && typeof rawFile === "object") ? (rawFile.name || rawFile.path || rawFile.file_id || "") : (rawFile || "Current Job");
     showConfirmDialog(
       "Confirm Emergency Stop / Halt",
-      `Are you sure you want to <strong style="color:var(--red);">STOP</strong> job <strong style="color:var(--accent);">${escapeHtml(fn)}</strong> on machine <strong style="color:#fff;">${escapeHtml(did)}</strong>?<br><br><span style="font-size:12px;color:var(--red);">Laser power will extinguish and motion will halt immediately. Machine will transition to idle.</span>`,
+      `Are you sure you want to <strong style="color:var(--red);">STOP</strong> job <strong style="color:var(--accent);">${escapeHtml(fn)}</strong> on machine <strong style="color:var(--heading);">${escapeHtml(did)}</strong>?<br><br><span style="font-size:12px;color:var(--red);">Laser power will extinguish and motion will halt immediately. Machine will transition to idle.</span>`,
       () => issueRmcCommand("stop", {})
     );
   });
@@ -5793,7 +5818,7 @@
       item.innerHTML = `
         <div style="display:flex;align-items:center;gap:10px;">
           <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-          <span style="font-weight:600;color:#fff;">${escapeHtml(name)}</span>
+          <span style="font-weight:600;color:var(--heading);">${escapeHtml(name)}</span>
         </div>
         <div style="font-size:11px;color:var(--muted);display:flex;gap:12px;">
           ${sizeStr ? `<span>${escapeHtml(sizeStr)}</span>` : ""}
@@ -5862,7 +5887,7 @@
         <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
           <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="flex-shrink:0;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
           <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;">
-            <div style="font-weight:600;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(name)}</div>
+            <div style="font-weight:600;color:var(--heading);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(name)}</div>
             <div style="font-size:11px;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap;margin-top:2px;">
               <span>${escapeHtml(sizeStr)}</span>
               ${uploaderStr ? `<span>${uploaderStr}</span>` : ""}
