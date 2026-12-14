@@ -66,6 +66,9 @@ devices = Table(
     # NULL = not yet assigned to a customer (visible to super admins only).
     Column("company_id", Integer, ForeignKey("companies.company_id"), nullable=True),
     Column("site_id", Integer, ForeignKey("sites.site_id"), nullable=True),
+    # 1 = the organisation's admin has disabled it: hidden from that organisation's
+    # viewers and operators. It still reports; only "suspended" refuses the machine.
+    Column("company_disabled", Integer, nullable=False, server_default=text("0")),
 )
 
 # A machine belongs to one company (devices.company_id) and may also be shown to
@@ -98,7 +101,7 @@ device_credentials = Table(
 # ---------------------------------------------------------------------------
 # Users, login sessions and audit trail (RBAC)
 # Roles: super_admin, operator (internal staff, all machines);
-#        customer_admin, customer_viewer (one company's machines only).
+#        customer_admin, customer_operator, customer_viewer (one company's machines).
 # ---------------------------------------------------------------------------
 
 users = Table(
@@ -116,6 +119,17 @@ users = Table(
     Column("created_at", Text, nullable=False),
     Column("updated_at", Text, nullable=False),
     Column("last_login_at", Text),
+    # Customer viewers/operators: 1 = every machine of the organisation,
+    # 0 = only the machines listed in user_devices.
+    Column("all_devices", Integer, nullable=False, server_default=text("1")),
+)
+
+# The machines a customer viewer/operator may use when users.all_devices = 0.
+user_devices = Table(
+    "user_devices",
+    metadata,
+    Column("user_id", Integer, ForeignKey("users.user_id", ondelete="CASCADE"), primary_key=True),
+    Column("device_id", Text, ForeignKey("devices.device_id"), primary_key=True),
 )
 
 user_sessions = Table(

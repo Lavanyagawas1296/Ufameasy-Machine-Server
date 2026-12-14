@@ -149,12 +149,10 @@ class RbacTests(unittest.TestCase):
             "/login", json={"username": "op", "password": PASSWORD}).status_code, 401)
 
     def test_machine_control_is_available_to_customer_admins(self):
-        # Customer admins control only their own company's machines. Viewers
-        # stay read-only.
-        with patch.dict(os.environ, {"UFAM_CONTROL_PASS": "control-pass-1"}):
-            self.assertEqual(
-                self.client("pgp_admin").post("/unlock-control", json={"password": "control-pass-1"}).status_code,
-                200)
+        # Customer admins control only their own company's machines, unlocked
+        # with their own login password. Viewers stay read-only.
+        self.assertEqual(
+            self.client("pgp_admin").post("/unlock-control", json={"password": PASSWORD}).status_code, 200)
         headers = {"X-Client-Id": "c1", "X-Operator-Name": "pgp_admin"}
         admin = self.client("pgp_admin")
         self.assertNotEqual(
@@ -322,10 +320,14 @@ class AdminLandingTests(RbacTests):
         client = TestClient(self.main.app)
         boss = client.post("/login", json={"username": "boss", "password": PASSWORD})
         self.assertEqual(boss.json()["redirect"], "/admin")
-        for username in ("op", "pgp_view", "pgp_admin"):
+        for username in ("op", "pgp_view"):
             client = TestClient(self.main.app)
             response = client.post("/login", json={"username": username, "password": PASSWORD})
             self.assertEqual(response.json()["redirect"], "/", username)
+        # An organisation's admin lands in their own console.
+        client = TestClient(self.main.app)
+        response = client.post("/login", json={"username": "pgp_admin", "password": PASSWORD})
+        self.assertEqual(response.json()["redirect"], "/org")
 
 
 class LoginFeedbackTests(RbacTests):

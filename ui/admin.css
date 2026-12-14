@@ -77,3 +77,17 @@ table.data { width: 100%; border-collapse: collapse; background: var(--panel);
 .dialog-warn { color: var(--warn); font-size: 13px; margin: 14px 0 0; }
 .dialog .actions { align-items: center; }
 .dialog .spacer { flex: 1; }
+
+/* Organisation console: choosing the machines a user may use */
+fieldset.machines { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 16px 0 0; }
+fieldset.machines legend { font-weight: 600; padding: 0 6px; }
+.check { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; }
+.check input { width: auto; padding: 0; }
+.machine-list { display: grid; gap: 6px 18px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  margin: 10px 0 0 24px; }
+.machine-list[hidden] { display: none; }
+.dialog.wide { width: min(640px, 94vw); }
+
+/* Account page */
+.narrow { max-width: 460px; }
+.narrow form { display: flex; flex-direction: column; gap: 14px; }

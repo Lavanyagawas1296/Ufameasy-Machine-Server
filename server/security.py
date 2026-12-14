@@ -4,9 +4,11 @@ Roles
 -----
 super_admin      UFAM staff. Everything, every company, user management, audit log.
 operator         UFAM staff. Main dashboard + remote machine control, every machine.
-customer_admin   Customer. Full machine and Remote Machine Control access for
-                 their company's machines; manages their company's viewer accounts.
-customer_viewer  Customer. Customer dashboard for their company's machines, read-only.
+customer_admin   Customer. The organisation's administrator: sees and controls every
+                 machine of their company, manages its viewer and operator accounts
+                 (which machines each may use) and disables or enables its machines.
+customer_operator Customer. Sees and controls the machines their admin allows them.
+customer_viewer  Customer. Sees the machines their admin allows them, read-only.
 
 Sessions
 --------
@@ -34,10 +36,13 @@ from server import db
 SUPER_ADMIN = "super_admin"
 OPERATOR = "operator"
 CUSTOMER_ADMIN = "customer_admin"
+CUSTOMER_OPERATOR = "customer_operator"
 CUSTOMER_VIEWER = "customer_viewer"
-ROLES = (SUPER_ADMIN, OPERATOR, CUSTOMER_ADMIN, CUSTOMER_VIEWER)
+ROLES = (SUPER_ADMIN, OPERATOR, CUSTOMER_ADMIN, CUSTOMER_OPERATOR, CUSTOMER_VIEWER)
 INTERNAL_ROLES = frozenset({SUPER_ADMIN, OPERATOR})
-CUSTOMER_ROLES = frozenset({CUSTOMER_ADMIN, CUSTOMER_VIEWER})
+CUSTOMER_ROLES = frozenset({CUSTOMER_ADMIN, CUSTOMER_OPERATOR, CUSTOMER_VIEWER})
+# The accounts an organisation's admin creates and manages.
+ORG_MEMBER_ROLES = (CUSTOMER_VIEWER, CUSTOMER_OPERATOR)
 
 VIEW_MAIN_DASHBOARD = "view_main_dashboard"
 # The machine dashboard itself (live state, history, logs, camera). Everyone who
@@ -47,7 +52,8 @@ VIEW_MACHINE_DASHBOARD = "view_machine_dashboard"
 CONTROL_MACHINE = "control_machine"
 VIEW_CUSTOMER_DASHBOARD = "view_customer_dashboard"
 MANAGE_USERS = "manage_users"                  # any user, any company
-MANAGE_COMPANY_USERS = "manage_company_users"  # viewers of one's own company
+MANAGE_COMPANY_USERS = "manage_company_users"  # viewers/operators of one's own company
+MANAGE_COMPANY_MACHINES = "manage_company_machines"  # enable/disable one's own company's machines
 VIEW_AUDIT = "view_audit"
 
 PERMISSIONS: dict[str, frozenset[str]] = {
@@ -60,8 +66,9 @@ PERMISSIONS: dict[str, frozenset[str]] = {
     }),
     CUSTOMER_ADMIN: frozenset({
         VIEW_MACHINE_DASHBOARD, CONTROL_MACHINE, VIEW_CUSTOMER_DASHBOARD,
-        MANAGE_COMPANY_USERS,
+        MANAGE_COMPANY_USERS, MANAGE_COMPANY_MACHINES,
     }),
+    CUSTOMER_OPERATOR: frozenset({VIEW_MACHINE_DASHBOARD, CONTROL_MACHINE, VIEW_CUSTOMER_DASHBOARD}),
     CUSTOMER_VIEWER: frozenset({VIEW_MACHINE_DASHBOARD, VIEW_CUSTOMER_DASHBOARD}),
 }
 
@@ -72,6 +79,7 @@ _RMC_ROLE = {
     # A customer admin has the full RMC panel and may administer control locks,
     # but every device endpoint remains constrained to that user's company.
     CUSTOMER_ADMIN: "admin",
+    CUSTOMER_OPERATOR: "operator",
 }
 
 MIN_PASSWORD_LENGTH = 10
@@ -145,7 +153,8 @@ class CurrentUser:
             return None
         if self.company_id is None:
             return []
-        return db.company_device_ids(self.company_id)
+        return db.customer_device_ids(self.user_id, self.company_id,
+                                      manager=self.has(MANAGE_COMPANY_MACHINES))
 
     def can_access_device(self, device_id: str) -> bool:
         allowed = self.allowed_device_ids()
@@ -239,11 +248,16 @@ def end_login_session(token: str | None) -> None:
         _session_cache.pop(token_hash, None)
 
 
-def forget_user_sessions(user_id: int) -> None:
-    """Revoke every session of a user (password change, deactivation, role change)."""
-    db.revoke_user_sessions(user_id)
+def forget_user_sessions(user_id: int, except_token_hash: str | None = None) -> None:
+    """Revoke every session of a user (password change, deactivation, role change).
+
+    *except_token_hash* keeps one session alive: the user's own, when they change
+    their own password.
+    """
+    db.revoke_user_sessions(user_id, except_token_hash)
     with _session_cache_lock:
-        for key in [k for k, (_, u) in _session_cache.items() if u.user_id == user_id]:
+        for key in [k for k, (_, u) in _session_cache.items()
+                    if u.user_id == user_id and k != except_token_hash]:
             _session_cache.pop(key, None)
 
 

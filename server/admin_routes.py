@@ -1,7 +1,8 @@
 """User, company and machine administration API.
 
 super_admin     manages every user, company and machine assignment; reads the audit log.
-customer_admin  manages customer_viewer accounts of their own company only.
+customer_admin  manages the viewer and operator accounts of their own company only
+                (the organisation console uses /api/org, server/org_routes.py).
 """
 
 from __future__ import annotations
@@ -13,8 +14,8 @@ from pydantic import BaseModel, Field
 
 from server import db, security
 from server.security import (
-    CUSTOMER_VIEWER,
     MANAGE_COMPANY_USERS,
+    ORG_MEMBER_ROLES,
     MANAGE_USERS,
     VIEW_AUDIT,
     CurrentUser,
@@ -91,11 +92,12 @@ def _ip(request: Request) -> str | None:
 
 
 def _check_scope(actor: CurrentUser, role: str, company_id: int | None) -> None:
-    """customer_admin may only touch viewer accounts of their own company."""
+    """customer_admin may only touch viewer/operator accounts of their own company."""
     if actor.has(MANAGE_USERS):
         return
-    if role != CUSTOMER_VIEWER or company_id != actor.company_id:
-        raise HTTPException(status_code=403, detail="You can only manage viewer accounts of your company")
+    if role not in ORG_MEMBER_ROLES or company_id != actor.company_id:
+        raise HTTPException(status_code=403,
+                            detail="You can only manage viewer and operator accounts of your company")
 
 
 def _target(actor: CurrentUser, user_id: int) -> dict:

@@ -14,7 +14,7 @@
     <button type="button" class="tab" data-tab="companies">Organisations</button>
     <button type="button" class="tab" data-tab="users">Users</button>
   </nav>
-  <div class="who"><span id="who">—</span><a href="/?view=machine">Machine dashboard</a><form action="/logout" method="post"><button type="submit" class="ghost">Log out</button></form></div>
+  <div class="who"><span id="who">—</span><a href="/?view=machine">Machine dashboard</a><a href="/account">My password</a><form action="/logout" method="post"><button type="submit" class="ghost">Log out</button></form></div>
 </header>
 
 <main>
@@ -89,8 +89,9 @@
       <h1>Users</h1>
       <button type="button" class="primary" id="addUserBtn">Add user</button>
     </div>
-    <p class="hint">A customer logs in with this username — never with a device
-      ID. They then see every machine of their organisation, and nothing else.</p>
+    <p class="hint">Normally you create one <strong>customer_admin</strong> per
+      organisation. That admin then creates the organisation's viewers and
+      operators, and chooses which machines each may use, on their own page.</p>
     <form id="userForm" class="card form" hidden>
       <h2>Add a user</h2>
       <div class="grid">
@@ -104,8 +105,9 @@
         </label>
         <label>Role
           <select name="role" required>
-            <option value="customer_viewer">customer_viewer — read one company's machines</option>
-            <option value="customer_admin">customer_admin — full RMC for own company; manages its viewers</option>
+            <option value="customer_admin">customer_admin — the organisation's admin: manages its users and machines</option>
+            <option value="customer_operator">customer_operator — sees and controls the machines its admin allows</option>
+            <option value="customer_viewer">customer_viewer — sees the machines its admin allows, read-only</option>
             <option value="operator">operator — internal staff, all machines</option>
             <option value="super_admin">super_admin — full administration</option>
           </select>

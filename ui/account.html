@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UFAMeasy — My password</title>
+<link rel="stylesheet" href="/admin-assets/admin.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">UFAMeasy <span>My password</span></div>
+  <div class="who"><span id="who">—</span><a href="/" id="backLink">Back to the dashboard</a><form action="/logout" method="post"><button type="submit" class="ghost">Log out</button></form></div>
+</header>
+<main class="narrow">
+  <p id="banner" class="banner" hidden></p>
+  <div class="card">
+    <h2>Change your password</h2>
+    <form id="pwForm">
+      <label>Current password
+        <input name="current" type="password" required autocomplete="current-password">
+      </label>
+      <label>New password
+        <input name="next" type="password" required minlength="10" maxlength="256" autocomplete="new-password">
+        <small>At least 10 characters. Use it to log in and to unlock machine control.</small>
+      </label>
+      <label>New password again
+        <input name="again" type="password" required minlength="10" maxlength="256" autocomplete="new-password">
+      </label>
+      <div class="actions"><button type="submit" class="primary">Change password</button></div>
+    </form>
+  </div>
+  <p class="hint">Your other logged-in browsers and devices are logged out. This one stays logged in.</p>
+</main>
+<script src="/admin-assets/account.js"></script>
+</body>
+</html>

@@ -218,13 +218,19 @@ COMPANY_DEVICES_REFRESH_S = 10
 
 
 async def _refresh_company_devices() -> None:
-    """Keep open customer connections in step with machine assignment changes."""
+    """Keep open customer connections in step with machine assignment changes.
+
+    Per user, not per company: an organisation's admin can narrow or widen what
+    each of its viewers and operators may see, and disable machines.
+    """
     while True:
         await asyncio.sleep(COMPANY_DEVICES_REFRESH_S)
         for _ws, meta in manager.company_connections():
             try:
+                account = meta.get("account")
                 meta["machine_devices"] = frozenset(
-                    await asyncio.to_thread(server_db.company_device_ids, meta["company_id"]))
+                    await asyncio.to_thread(account.allowed_device_ids) if account is not None
+                    else await asyncio.to_thread(server_db.company_device_ids, meta["company_id"]))
             except Exception:
                 logger.exception("Could not refresh the machines of company %s", meta.get("company_id"))
 
@@ -329,7 +335,7 @@ async def security_headers_middleware(request: Request, call_next):
     response = await call_next(request)
     if "server" in response.headers:
         del response.headers["server"]
-    if path == "/login" or path.startswith("/api/customer/") or path.startswith("/api/admin/"):
+    if path == "/login" or path.startswith(("/api/customer/", "/api/admin/", "/api/org/", "/api/me")):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -410,6 +416,27 @@ def admin_page(request: Request):
     return _no_store(_html_page("ui/admin.html"))
 
 
+@app.get("/org", include_in_schema=False)
+def org_page(request: Request):
+    """An organisation admin's console: their users, their machines."""
+    user = user_from_request(request)
+    if user is None:
+        return _no_store(RedirectResponse("/login", status_code=303))
+    if user.has(security.MANAGE_USERS):
+        return _no_store(RedirectResponse("/admin", status_code=303))
+    if not user.has(security.MANAGE_COMPANY_MACHINES) or user.company_id is None:
+        return _no_store(RedirectResponse("/", status_code=303))
+    return _no_store(_html_page("ui/org.html"))
+
+
+@app.get("/account", include_in_schema=False)
+def account_page(request: Request):
+    """Change your own password. Every signed-in user has it."""
+    if user_from_request(request) is None:
+        return _no_store(RedirectResponse("/login", status_code=303))
+    return _no_store(_html_page("ui/account.html"))
+
+
 @app.get("/login")
 def login_page(request: Request):
     return _no_store(_customer_static_headers(_html_page("customer_ui/login.html"), request))
@@ -465,8 +492,10 @@ def login(credentials: LoginRequest, request: Request):
     clear_failed_control_unlocks(username_key, client_ip)
     token = security.create_login_session(account, client_ip, request.headers.get("user-agent"))
     server_db.add_audit("login", user_id=account["user_id"], username=account["username"], client_ip=client_ip)
-    # Administrators work in the console, everyone else on the machine dashboard.
-    landing = "/admin" if security.MANAGE_USERS in security.PERMISSIONS.get(account["role"], ()) else "/"
+    # Administrators work in their console, everyone else on the machine dashboard.
+    permissions = security.PERMISSIONS.get(account["role"], frozenset())
+    landing = ("/admin" if security.MANAGE_USERS in permissions
+               else "/org" if security.MANAGE_COMPANY_MACHINES in permissions else "/")
     response = JSONResponse({"authenticated": True, "role": account["role"], "redirect": landing})
     response.set_cookie(
         key=AUTH_COOKIE_NAME,
@@ -505,6 +534,19 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _control_unlock_password_ok(user: CurrentUser, password: str) -> bool:
+    """Machine control is unlocked with the user's own login password.
+
+    Each person proves it is still them, nobody shares a password, and disabling
+    an account ends its control access. Internal staff may still use the shared
+    UFAM_CONTROL_PASS while it is set; customers never can.
+    """
+    account = server_db.get_user_with_hash(user.username)
+    if account and account.get("is_active") and             security.verify_password(account.get("password_hash"), password or ""):
+        return True
+    return user.is_internal and control_password_matches(password or "")
+
+
 @app.post("/unlock-control")
 def unlock_control(
     credentials: ControlUnlockRequest,
@@ -513,7 +555,7 @@ def unlock_control(
 ):
     username = user.username
     client_ip = _client_ip(request)
-    if not control_password_matches(credentials.password):
+    if not _control_unlock_password_ok(user, credentials.password):
         retry_after = failed_control_unlock_retry_after(username, client_ip)
         logger.warning("Failed control unlock for username=%r ip=%s", username, client_ip)
         server_db.add_audit("control_unlock_failed", username=username, client_ip=client_ip)
@@ -523,7 +565,7 @@ def unlock_control(
                 detail="Too many failed control unlock attempts",
                 headers={"Retry-After": str(retry_after)},
             )
-        raise HTTPException(status_code=403, detail="Invalid control password")
+        raise HTTPException(status_code=403, detail="Wrong password")
     clear_failed_control_unlocks(username, client_ip)
     server_db.add_audit("control_unlock", username=username, client_ip=client_ip)
     token, expires_at = create_control_token(username)
@@ -610,7 +652,8 @@ async def websocket_endpoint(websocket: WebSocket):
     elif company_view:
         customer_device = None
         allowed_devices = frozenset(await asyncio.to_thread(user.allowed_device_ids))
-        meta = {"user": user.username, "company_id": user.company_id, "machine_devices": allowed_devices}
+        meta = {"user": user.username, "company_id": user.company_id, "machine_devices": allowed_devices,
+                "account": user}
     else:
         customer_device = None
         meta = {"user": user.username, "internal": True}
@@ -677,5 +720,7 @@ app.include_router(router)
 app.include_router(customer_router)
 from server.admin_routes import router as admin_router
 app.include_router(admin_router)
+from server.org_routes import router as org_router
+app.include_router(org_router)
 from server.ingest_routes import ingest_router
 app.include_router(ingest_router)

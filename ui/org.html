@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UFAMeasy — Organisation</title>
+<link rel="stylesheet" href="/admin-assets/admin.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">UFAMeasy <span id="orgName">Organisation</span></div>
+  <nav class="tabs" role="tablist">
+    <button type="button" class="tab is-active" data-tab="users">Users</button>
+    <button type="button" class="tab" data-tab="machines">Machines</button>
+  </nav>
+  <div class="who"><span id="who">—</span><a href="/?view=machine">Machine dashboard</a><a href="/account">My password</a><form action="/logout" method="post"><button type="submit" class="ghost">Log out</button></form></div>
+</header>
+
+<main>
+  <p id="banner" class="banner" hidden></p>
+
+  <!-- --------------------------------------------------------------- users -->
+  <section id="tab-users" class="panel">
+    <div class="panel-head">
+      <h1>Users</h1>
+      <button type="button" class="primary" id="addUserBtn">Add user</button>
+    </div>
+    <p class="hint">Your organisation's people log in with these accounts. A
+      <strong>viewer</strong> only looks at machines; an <strong>operator</strong>
+      can also send commands. Choose which machines each one may use.</p>
+    <form id="userForm" class="card form" hidden>
+      <h2>Add a user</h2>
+      <div class="grid">
+        <label>Username
+          <input name="username" required minlength="3" maxlength="64" autocomplete="off">
+          <small>Avoid spaces: they are easy to mistype at login.</small>
+        </label>
+        <label>Password
+          <input name="password" type="text" required minlength="10" maxlength="256" autocomplete="off">
+          <small>At least 10 characters. Shown so you can give it to the user.
+            <button type="button" class="link" id="userGenerate">Generate</button></small>
+        </label>
+        <label>Role
+          <select name="role" required>
+            <option value="customer_viewer">Viewer — sees machines, read-only</option>
+            <option value="customer_operator">Operator — sees machines and sends commands</option>
+          </select>
+        </label>
+        <label>Display name
+          <input name="display_name" maxlength="100">
+        </label>
+      </div>
+      <fieldset class="machines" id="userMachines"></fieldset>
+      <div class="actions">
+        <button type="submit" class="primary">Create</button>
+        <button type="button" class="ghost" data-close="userForm">Cancel</button>
+      </div>
+    </form>
+    <table class="data">
+      <thead><tr><th>Username</th><th>Role</th><th>Machines</th><th>Active</th><th>Last login</th><th></th></tr></thead>
+      <tbody id="userRows"></tbody>
+    </table>
+  </section>
+
+  <!-- ------------------------------------------------------------ machines -->
+  <section id="tab-machines" class="panel" hidden>
+    <div class="panel-head"><h1>Machines</h1></div>
+    <p class="hint">A disabled machine is hidden from your viewers and operators;
+      it keeps recording, so no data is lost. To add or remove a machine, contact
+      your provider.</p>
+    <table class="data">
+      <thead><tr><th>Name</th><th>Device ID</th><th>Enabled</th><th>Last seen</th><th></th></tr></thead>
+      <tbody id="machineRows"></tbody>
+    </table>
+  </section>
+</main>
+
+<!-- Edit a user: role and machines. -->
+<dialog id="editDialog" class="dialog wide">
+  <form method="dialog" id="editForm">
+    <h2>Edit user</h2>
+    <p class="dialog-sub"><strong id="editUser"></strong></p>
+    <div class="grid">
+      <label>Role
+        <select id="editRole">
+          <option value="customer_viewer">Viewer — read-only</option>
+          <option value="customer_operator">Operator — sends commands</option>
+        </select>
+      </label>
+      <label>Display name <input id="editDisplay" maxlength="100"></label>
+    </div>
+    <fieldset class="machines" id="editMachines"></fieldset>
+    <div class="actions">
+      <span class="spacer"></span>
+      <button type="button" class="ghost" id="editCancel">Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Password reset. -->
+<dialog id="pwDialog" class="dialog">
+  <form method="dialog" id="pwForm">
+    <h2>Reset password</h2>
+    <p class="dialog-sub">New password for <strong id="pwUser"></strong>.</p>
+    <label>New password
+      <input id="pwValue" type="text" required minlength="10" maxlength="256" autocomplete="off">
+      <small>At least 10 characters. They are logged out everywhere.</small>
+    </label>
+    <p class="dialog-warn">Only a hash is stored. Copy it now — it cannot be read back later.</p>
+    <div class="actions">
+      <button type="button" class="ghost" id="pwGenerate">Generate</button>
+      <span class="spacer"></span>
+      <button type="button" class="ghost" id="pwCancel">Cancel</button>
+      <button type="submit" class="primary">Set password</button>
+    </div>
+  </form>
+</dialog>
+<script src="/admin-assets/org.js"></script>
+</body>
+</html>

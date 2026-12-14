@@ -14,7 +14,7 @@
 
     python -m server.manage create-user --username "Unnati 5d" --role super_admin
     python -m server.manage create-user --username pgp_viewer --role customer_viewer --company "PGP Glass"
-        Roles: super_admin, operator, customer_admin, customer_viewer.
+        Roles: super_admin, operator, customer_admin, customer_operator, customer_viewer.
         The password is asked for (never pass it on the command line).
 
     python -m server.manage set-password --username "Unnati 5d"
@@ -34,7 +34,7 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
 
-from server import db  # noqa: E402
+from server import db, security  # noqa: E402
 
 
 def _cmd_migrate(_args) -> int:
@@ -205,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
     create = sub.add_parser("create-user")
     create.add_argument("--username", required=True)
     create.add_argument("--role", required=True,
-                        choices=["super_admin", "operator", "customer_admin", "customer_viewer"])
+                        choices=list(security.ROLES))
     create.add_argument("--company", help="company name (customer roles only)")
     create.add_argument("--display-name")
     create.set_defaults(func=_cmd_create_user)

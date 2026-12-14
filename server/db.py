@@ -320,7 +320,9 @@ def _init_sqlite() -> None:
         conn.execute("PRAGMA synchronous=NORMAL")
         # Columns added after the first releases (older params.db files).
         legacy_columns = {
-            "devices": (("machine_ip", "TEXT"), ("company_id", "INTEGER"), ("site_id", "INTEGER")),
+            "devices": (("machine_ip", "TEXT"), ("company_id", "INTEGER"), ("site_id", "INTEGER"),
+                        ("company_disabled", "INTEGER NOT NULL DEFAULT 0")),
+            "users": (("all_devices", "INTEGER NOT NULL DEFAULT 1"),),
             "sessions": (("gcode_params", "TEXT"),),
             "rmc_server_files": (("company_id", "INTEGER"),),
             "rmc_control_locks": (
@@ -1013,7 +1015,8 @@ def insert_telemetry_events(events: list[dict], device_id: str | None = None) ->
 # ---------------------------------------------------------------------------
 
 _USER_COLUMNS = (
-    "user_id, username, display_name, role, company_id, is_active, created_at, updated_at, last_login_at"
+    "user_id, username, display_name, role, company_id, is_active, created_at, updated_at, last_login_at,"
+    " all_devices"
 )
 
 
@@ -1067,12 +1070,14 @@ def list_users(company_id: int | None = None) -> list[dict]:
 
 
 def update_user(user_id: int, **fields) -> bool:
-    allowed = {"display_name", "password_hash", "role", "company_id", "is_active", "last_login_at"}
+    allowed = {"display_name", "password_hash", "role", "company_id", "is_active", "last_login_at",
+               "all_devices"}
     fields = {k: v for k, v in fields.items() if k in allowed}
     if not fields:
         return False
-    if "is_active" in fields:
-        fields["is_active"] = 1 if fields["is_active"] else 0
+    for flag in ("is_active", "all_devices"):
+        if flag in fields:
+            fields[flag] = 1 if fields[flag] else 0
     assignments = ", ".join(f"{name} = ?" for name in fields)
     with transaction() as conn:
         changed = conn.execute(
@@ -1124,11 +1129,13 @@ def revoke_login_session(token_hash: str) -> None:
         )
 
 
-def revoke_user_sessions(user_id: int) -> None:
+def revoke_user_sessions(user_id: int, except_token_hash: str | None = None) -> None:
+    """End every session of a user, optionally keeping one (the caller's own)."""
     with transaction() as conn:
         conn.execute(
-            "UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
-            (_now_iso(), user_id),
+            "UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL"
+            " AND token_hash <> ?",
+            (_now_iso(), user_id, except_token_hash or ""),
         )
 
 
@@ -1211,6 +1218,58 @@ def list_audit(limit: int = 200) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def customer_device_ids(user_id: int, company_id: int, *, manager: bool) -> list[str]:
+    """Machines one customer account may use.
+
+    Every account starts from its organisation's machines (own and shared). The
+    organisation's admin (*manager*) sees all of them. Viewers and operators do
+    not see machines the admin disabled, and when their ``all_devices`` flag is
+    off, only the machines listed for them in ``user_devices``.
+    """
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT d.device_id FROM devices d
+               WHERE (d.company_id = ?
+                      OR d.device_id IN (SELECT device_id FROM device_shares WHERE company_id = ?))
+                 AND (? = 1 OR COALESCE(d.company_disabled, 0) = 0)
+                 AND (? = 1
+                      OR COALESCE((SELECT all_devices FROM users WHERE user_id = ?), 1) = 1
+                      OR d.device_id IN (SELECT device_id FROM user_devices WHERE user_id = ?))
+               ORDER BY d.device_id""",
+            (company_id, company_id, int(manager), int(manager), user_id, user_id),
+        ).fetchall()
+    return [r[0] for r in rows]
+
+
+def user_device_ids(user_id: int) -> list[str]:
+    """The machines listed for one user (used when users.all_devices = 0)."""
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT device_id FROM user_devices WHERE user_id = ? ORDER BY device_id", (user_id,)
+        ).fetchall()
+    return [r[0] for r in rows]
+
+
+def set_user_devices(user_id: int, all_devices: bool, device_ids: list[str]) -> None:
+    """Replace a user's machine list. With *all_devices* the list is kept empty."""
+    with transaction() as conn:
+        conn.execute("UPDATE users SET all_devices = ?, updated_at = ? WHERE user_id = ?",
+                     (1 if all_devices else 0, _now_iso(), user_id))
+        conn.execute("DELETE FROM user_devices WHERE user_id = ?", (user_id,))
+        if not all_devices:
+            for device_id in sorted(set(device_ids)):
+                conn.execute("INSERT INTO user_devices (user_id, device_id) VALUES (?, ?)",
+                             (user_id, device_id))
+
+
+def set_company_disabled(device_id: str, disabled: bool) -> bool:
+    with transaction() as conn:
+        return conn.execute(
+            "UPDATE devices SET company_disabled = ? WHERE device_id = ?",
+            (1 if disabled else 0, device_id),
+        ).rowcount > 0
+
+
 def company_device_ids(company_id: int) -> list[str]:
     """Machines a company may see: its own, plus any shared with it."""
     with connection() as conn:
@@ -1253,7 +1312,8 @@ def list_company_devices(company_id: int | None) -> list[dict]:
     ``last_seen`` is NULL until a machine first reports, which is what the
     dashboards show as "waiting for first connection".
     """
-    sql = ("SELECT device_id, name, company_id, site_id, last_seen FROM devices"
+    sql = ("SELECT device_id, name, company_id, site_id, last_seen, status,"
+           " COALESCE(company_disabled, 0) AS company_disabled FROM devices"
            " {where} ORDER BY COALESCE(name, device_id)")
     with connection() as conn:
         if company_id is None:

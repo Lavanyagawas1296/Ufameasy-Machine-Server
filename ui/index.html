@@ -2576,6 +2576,8 @@
         <div class="topbar-time" id="topbarClock">-- : -- : --</div>
         <div class="user-chip"><div class="user-avatar" id="userAvatar" title="">?</div><div class="user-chip-text"><strong id="userName">—</strong><span id="userRole"></span></div></div>
         <a id="adminLink" href="/admin" class="action-btn" style="padding:5px 10px;text-decoration:none;display:none;">Administration</a>
+        <a id="orgLink" href="/org" class="action-btn" style="padding:5px 10px;text-decoration:none;display:none;">Organisation</a>
+        <a id="accountLink" href="/account" class="action-btn" style="padding:5px 10px;text-decoration:none;">My password</a>
         <button id="logoutBtn" type="button" class="action-btn" style="padding:5px 10px;">Log out</button>
       </div>
     </header>
@@ -3283,10 +3285,10 @@
 <div id="rmcControlUnlockModal" class="rmc-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="rmcControlUnlockTitle" style="display:none;">
   <div class="rmc-modal" style="max-width:360px;">
     <div class="rmc-modal-head">
-      <div><h3 id="rmcControlUnlockTitle">Unlock Machine Controls</h3><p>Enter the control password to enable hazardous RMC actions.</p></div>
+      <div><h3 id="rmcControlUnlockTitle">Unlock Machine Controls</h3><p>Enter your login password to enable hazardous RMC actions.</p></div>
     </div>
     <form id="rmcControlUnlockForm">
-      <input id="rmcControlPassword" type="password" autocomplete="current-password" placeholder="Control password" style="width:100%;box-sizing:border-box;padding:10px;margin:10px 0;background:#07192b;border:1px solid var(--border);border-radius:6px;color:#fff;">
+      <input id="rmcControlPassword" type="password" autocomplete="current-password" placeholder="Your login password" style="width:100%;box-sizing:border-box;padding:10px;margin:10px 0;background:#07192b;border:1px solid var(--border);border-radius:6px;color:#fff;">
       <div id="rmcControlUnlockError" style="min-height:18px;color:var(--red);font-size:12px;"></div>
       <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px;"><button class="action-btn" id="rmcControlUnlockCancel" type="button">Cancel</button><button class="action-btn primary" type="submit">Unlock</button></div>
     </form>
@@ -3706,7 +3708,7 @@
   let machineOffline = true;
   let rmcControlsUnlocked = false;
   let currentUser = null;
-  const ROLE_LABELS = { super_admin: 'Super admin', operator: 'Operator', customer_admin: 'Customer admin', customer_viewer: 'Viewer' };
+  const ROLE_LABELS = { super_admin: 'Super admin', operator: 'Operator', customer_admin: 'Organisation admin', customer_operator: 'Operator', customer_viewer: 'Viewer' };
 
   // One place that decides how the page looks when the machine is on/offline.
   function applyMachineOnline(online, st) {
@@ -3745,6 +3747,8 @@
       // Administrators move between the console and the machine dashboard.
       const adminLink = document.getElementById('adminLink');
       if (adminLink && perms.includes('manage_users')) adminLink.style.display = '';
+      const orgLink = document.getElementById('orgLink');
+      if (orgLink && !perms.includes('manage_users') && perms.includes('manage_company_machines')) orgLink.style.display = '';
       // Customers get the same dashboard, without anything that drives the
       // machine. The server refuses those calls for them regardless; this just
       // keeps the page honest about what they can do.
