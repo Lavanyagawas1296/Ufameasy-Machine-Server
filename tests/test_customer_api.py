@@ -21,6 +21,10 @@ from server.state_store import state
 
 class CustomerApiTests(unittest.TestCase):
     def setUp(self):
+        # These tests are about the PGP dashboard's API: every test organisation has it.
+        both = patch("server.security.company_dashboards", return_value="both")
+        both.start()
+        self.addCleanup(both.stop)
         self.temp_dir = tempfile.TemporaryDirectory()
         self.telemetry_path = Path(self.temp_dir.name) / "telemetry.u5d"
         self.params_path = Path(self.temp_dir.name) / "params.db"

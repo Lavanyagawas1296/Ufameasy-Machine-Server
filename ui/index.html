@@ -2533,7 +2533,6 @@
     @media (max-width: 1280px) { .topbar-info-item { display: none; } }
 
     /* Logs: one readable line per event, raw record on click */
-    .log-row { cursor: pointer; }
 
     /* Equipment State: readable from across the room. Green = on, red = off,
        grey = machine offline (state unknown). */
@@ -2544,12 +2543,15 @@
     .equip-icon svg { width: 20px; height: 20px; }
     .equip-name { font-size: 16px; font-weight: 700; color: var(--heading); text-overflow: clip; letter-spacing: -.01em; }
     .equip-item .status-pill { font-size: 16px; font-family: var(--font-ui); padding: 4px 14px; border-radius: 999px; }
-    .equip-item:has(.status-pill.on) { background: #dcfce7; border-color: #22c55e; }
-    .equip-item:has(.status-pill.on) .equip-name { color: #14532d; }
-    .equip-item .status-pill.on { background: #16a34a; color: #fff; border-color: #16a34a; }
-    .equip-item:has(.status-pill.off) { background: #fee2e2; border-color: #ef4444; }
-    .equip-item:has(.status-pill.off) .equip-name { color: #7f1d1d; }
-    .equip-item .status-pill.off { background: #dc2626; color: #fff; border-color: #dc2626; }
+    /* Solid green when on, solid red when off; black text for contrast on both. */
+    .equip-item:has(.status-pill.on) { background: #22c55e; border-color: #16a34a; }
+    .equip-item:has(.status-pill.off) { background: #ef4444; border-color: #dc2626; }
+    .equip-item:has(.status-pill.on) .equip-name,
+    .equip-item:has(.status-pill.off) .equip-name { color: #000; }
+    .equip-item:has(.status-pill.on) .equip-icon,
+    .equip-item:has(.status-pill.off) .equip-icon { background: rgba(255, 255, 255, .9); }
+    .equip-item .status-pill.on,
+    .equip-item .status-pill.off { background: #fff; color: #000; border-color: rgba(0, 0, 0, .15); }
     @media (max-width: 768px) {
       .equip-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
       .equip-item { padding: 12px 6px; }
@@ -2564,16 +2566,13 @@
     .powder-state.off { color: var(--red); }
     .powder-state:not(.on):not(.off) { font-size: 16px; color: var(--muted); }
     .powder-sub { font-size: 14px; color: var(--muted); }
-    .log-row:hover td, .log-row.open td { background: var(--panel2); }
+    .log-row:hover td { background: var(--panel2); }
     .log-time { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
     .log-summary { color: var(--heading); }
     .log-level { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
     .log-info { background: var(--panel3); color: var(--muted); }
     .log-warning { background: #fef3c7; color: #92400e; }
     .log-error { background: #fee2e2; color: #b91c1c; }
-    .log-raw td { background: var(--panel2); padding: 0 14px 12px; }
-    .log-raw pre { margin: 0; padding: 12px; max-height: 320px; overflow: auto; background: var(--panel);
-      border: 1px solid var(--border); border-radius: 10px; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
   </style>
 </head>
 <body>
@@ -3225,13 +3224,24 @@
       <div id="logsSection" class="panel-card">
         <div class="card-head">
           <div class="card-title"><span>System Diagnostic Logs</span></div>
-          <span id="logsStatus" style="font-size:12px;color:var(--muted);">Click 'View Logs' to load diagnostic entries.</span>
+          <span id="logsStatus" style="font-size:12px;color:var(--muted);">Loading…</span>
         </div>
         <div class="panel-body">
           <div class="toolbar" style="border-radius:6px;border-bottom:1px solid var(--border);margin-bottom:12px;">
             <input id="logsSearchInput" class="search" type="search" placeholder="Search diagnostic logs..." autocomplete="off">
-            <select id="logsCategoryFilter" class="filter-sel" style="display:none;"></select>
-            <select id="logsSeverityFilter" class="filter-sel" style="display:none;"></select>
+            <select id="logsCategoryFilter" class="filter-sel" aria-label="Event type"><option value="">All events</option></select>
+            <select id="logsSeverityFilter" class="filter-sel" aria-label="Level">
+              <option value="">All levels</option>
+              <option value="INFO">Info</option>
+              <option value="WARNING">Warnings</option>
+              <option value="ERROR">Errors</option>
+            </select>
+            <select id="logsTimeFilter" class="filter-sel" aria-label="Time">
+              <option value="">Any time</option>
+              <option value="3600">Last hour</option>
+              <option value="today">Today</option>
+              <option value="604800">Last 7 days</option>
+            </select>
             <button class="action-btn primary" id="logsRefreshBtn" type="button">Refresh</button>
           </div>
           <div id="logsTableWrap" class="table-wrap" style="display:none;">
@@ -3720,6 +3730,8 @@
     if (name === 'trends') {
       renderPreviousTrends();
     }
+    // Logs load by themselves when the page is opened.
+    if (name === 'machineAccess') viewLogs();
   }
 
   function showToast(msg, isError = false) {
@@ -4628,6 +4640,7 @@
 
   deviceSelect.addEventListener("change", () => {
     handleDeviceChange(deviceSelect.value);
+    if (document.getElementById("view-machineAccess")?.classList.contains("active")) viewLogs();
   });
 
   // Camera Fullscreen / Maximize Support
@@ -4835,6 +4848,14 @@
     try {
       const res = await fetch(`/logs/view?device_id=${encodeURIComponent(deviceId)}&limit=1000`);
       const data = await res.json();
+      if (res.status === 404) {
+        // Not an error: this machine has not uploaded any events yet.
+        const label = deviceSelect.selectedOptions[0]?.textContent?.trim() || deviceId;
+        logsStatus.textContent = "No events yet.";
+        logsEmptyState.textContent = `No events from ${label} yet. They appear here once UFAMeasy on that machine is connected and has uploaded them.`;
+        logsEmptyState.classList.add("visible");
+        return;
+      }
       if (!res.ok) throw new Error(data.detail || "Unable to load logs");
       renderLogs(data.logs || []);
       logEvent("logs_loaded", `${(data.logs || []).length} rows`);
@@ -4855,13 +4876,18 @@
       return;
     }
 
-    logsStatus.textContent = `${logsRows.length} log records loaded. Click a row for the full record.`;
     logsEmptyState.classList.remove("visible");
     logsTableWrap.style.display = "block";
 
     // Extract columns
     logsColumns = Object.keys(logsRows[0] || {});
-    renderLogsTable(logsRows);
+    if (logsCategoryFilter) {
+      const keep = logsCategoryFilter.value;
+      const names = [...new Set(logsRows.map(r => logEventName(r.event_type || logPayload(r).event_type)))].sort();
+      logsCategoryFilter.replaceChildren(new Option("All events", ""), ...names.map(n => new Option(n, n)));
+      logsCategoryFilter.value = names.includes(keep) ? keep : "";
+    }
+    applyLogFilters();
   }
 
   // Logs are shown as one readable line per event. The raw record (ids,
@@ -4961,7 +4987,6 @@
       const level = String(r.severity || p.severity || "INFO").toUpperCase();
       const tr = document.createElement("tr");
       tr.className = "log-row";
-      tr.title = "Click for the full record";
 
       const cells = [
         logTime(r.timestamp || p.timestamp),
@@ -4985,39 +5010,64 @@
         tr.appendChild(td);
       });
 
-      tr.addEventListener("click", () => {
-        const next = tr.nextElementSibling;
-        if (next && next.classList.contains("log-raw")) { next.remove(); tr.classList.remove("open"); return; }
-        const raw = document.createElement("tr");
-        raw.className = "log-raw";
-        const td = document.createElement("td");
-        td.colSpan = 5;
-        const pre = document.createElement("pre");
-        pre.textContent = JSON.stringify({ ...r, payload: p }, null, 2);
-        td.appendChild(pre);
-        raw.appendChild(td);
-        tr.after(raw);
-        tr.classList.add("open");
-      });
       f.appendChild(tr);
     }
     logsTableBody.appendChild(f);
   }
 
+  // "14/12/2026 06:16:18.839 PM" (the machine's format) or ISO -> Date, else null.
+  function logDate(value) {
+    const m = String(value || "").match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})(?:\.\d+)?\s*(AM|PM)?/i);
+    if (m) {
+      let hour = Number(m[4]);
+      const half = (m[7] || "").toUpperCase();
+      if (half === "PM" && hour < 12) hour += 12;
+      if (half === "AM" && hour === 12) hour = 0;
+      return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]), hour, Number(m[5]), Number(m[6]));
+    }
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
   function applyLogFilters() {
     const q = (logsSearchInput?.value || "").toLowerCase().trim();
-    if (!q) {
-      renderLogsTable(logsRows);
-      return;
-    }
+    const event = logsCategoryFilter?.value || "";
+    const level = logsSeverityFilter?.value || "";
+    const time = document.getElementById("logsTimeFilter")?.value || "";
+    let since = null;
+    if (time === "today") { since = new Date(); since.setHours(0, 0, 0, 0); }
+    else if (time) since = new Date(Date.now() - Number(time) * 1000);
+
     const filtered = logsRows.filter(r => {
-      return Object.values(r).some(v => String(v).toLowerCase().includes(q));
+      const p = logPayload(r);
+      const type = r.event_type || p.event_type;
+      if (event && logEventName(type) !== event) return false;
+      if (level && String(r.severity || p.severity || "INFO").toUpperCase() !== level) return false;
+      if (since) {
+        const when = logDate(r.timestamp || p.timestamp);
+        if (!when || when < since) return false;
+      }
+      if (q) {
+        const text = [logTime(r.timestamp || p.timestamp), logEventName(type), logSummary(type, p), p.user, p.operator]
+          .join(" ").toLowerCase();
+        if (!text.includes(q)) return false;
+      }
+      return true;
     });
     renderLogsTable(filtered);
-    logsStatus.textContent = `Showing ${Math.min(filtered.length, 300)} of ${filtered.length} matches (filtered).`;
+    const shown = Math.min(filtered.length, 300);
+    const filtering = q || event || level || time;
+    logsStatus.textContent = filtering
+      ? `Showing ${shown} of ${filtered.length} matching (${logsRows.length} loaded).`
+      : `${logsRows.length} log records loaded${logsRows.length > 300 ? ", newest 300 shown" : ""}.`;
+    logsEmptyState.textContent = "No log records match these filters.";
+    logsEmptyState.classList.toggle("visible", !filtered.length);
+    logsTableWrap.style.display = filtered.length ? "block" : "none";
   }
 
   logsSearchInput?.addEventListener("input", applyLogFilters);
+  [logsCategoryFilter, logsSeverityFilter, document.getElementById("logsTimeFilter")]
+    .forEach(el => el?.addEventListener("change", applyLogFilters));
   logsRefreshBtn?.addEventListener("click", viewLogs);
 
   document.getElementById("maLogsBtn")?.addEventListener("click", viewLogs);

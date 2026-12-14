@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from server import customer_config as config
 from server import customer_report, customer_report_pdf, customer_stats
-from server import db
+from server import db, security
 from server.security import VIEW_CUSTOMER_DASHBOARD, CurrentUser, user_from_request
 
 
@@ -53,22 +53,19 @@ def _customer_user(request: Request) -> CurrentUser:
     return user
 
 
-def dashboard_company_id() -> int | None:
-    """The organisation that uses the PGP dashboard: the one chosen on /admin,
-    else the one named in UFAM_DASHBOARD_COMPANY (the earlier setting)."""
-    companies = db.list_companies()
-    chosen = next((c["company_id"] for c in companies if c.get("own_dashboard")), None)
-    if chosen is not None:
-        return chosen
-    return next((c["company_id"] for c in companies
-                 if c["name"].casefold() == config.DASHBOARD_COMPANY.casefold()), None)
+def customer_dashboard_company_ids() -> list[int]:
+    """Organisations whose users have the PGP dashboard (alone or with the main one)."""
+    return [c["company_id"] for c in db.list_companies()
+            if security.company_dashboards(c["name"], c.get("dashboards")) in ("customer", "both")]
 
 
 def _visible_device_ids(user: CurrentUser) -> list[str] | None:
-    """Staff see only the dashboard company's machines here (None: not set up)."""
+    """Staff see the machines of every organisation with the PGP dashboard
+    (None: no organisation has it yet)."""
     allowed = user.allowed_device_ids()
-    if allowed is None and (company_id := dashboard_company_id()) is not None:
-        return db.company_device_ids(company_id) or None
+    if allowed is None:
+        ids = sorted({d for c in customer_dashboard_company_ids() for d in db.company_device_ids(c)})
+        return ids or None
     return allowed
 
 

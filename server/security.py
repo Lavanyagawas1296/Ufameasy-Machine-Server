@@ -120,6 +120,36 @@ def validate_role(role: str, company_id: int | None) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Dashboards per organisation
+# ---------------------------------------------------------------------------
+
+# The provider chooses, per organisation, which dashboards its users get:
+#   main      the machine dashboard (ui/): live view, camera, control panel
+#   customer  the PGP dashboard (customer_ui/): usage report, job history, logs
+#   both      both, with a link between them
+DASHBOARD_CHOICES = ("main", "customer", "both")
+
+
+def company_dashboards(company_name: str | None, stored: str | None) -> str:
+    """The organisation's choice; until one is made, the organisation named in
+    UFAM_DASHBOARD_COMPANY gets both and every other one the main dashboard."""
+    if stored in DASHBOARD_CHOICES:
+        return stored
+    from server import customer_config
+    named = customer_config.DASHBOARD_COMPANY.casefold()
+    return "both" if company_name and company_name.casefold() == named else "main"
+
+
+# What an organisation loses with one dashboard only. Removing the permission
+# shuts the page and every API behind it, not just the link.
+_WITHOUT = {
+    "main": frozenset({VIEW_CUSTOMER_DASHBOARD}),
+    "customer": frozenset({VIEW_MACHINE_DASHBOARD, CONTROL_MACHINE}),
+    "both": frozenset(),
+}
+
+
+# ---------------------------------------------------------------------------
 # Current user
 # ---------------------------------------------------------------------------
 
@@ -131,10 +161,15 @@ class CurrentUser:
     company_id: int | None
     display_name: str | None = None
     token_hash: str | None = None
+    # The organisation's dashboards (company_dashboards); staff always have both.
+    dashboards: str = "both"
 
     @property
     def permissions(self) -> frozenset[str]:
-        return PERMISSIONS.get(self.role, frozenset())
+        granted = PERMISSIONS.get(self.role, frozenset())
+        if self.role in INTERNAL_ROLES:
+            return granted
+        return granted - _WITHOUT.get(self.dashboards, frozenset())
 
     def has(self, permission: str) -> bool:
         return permission in self.permissions
@@ -311,6 +346,7 @@ def authenticate_token(token: str | None) -> CurrentUser | None:
         company_id=row.get("company_id"),
         display_name=row.get("display_name"),
         token_hash=token_hash,
+        dashboards=company_dashboards(row.get("company_name"), row.get("company_dashboards")),
     )
     with _session_cache_lock:
         _session_cache[token_hash] = (now_mono, user)

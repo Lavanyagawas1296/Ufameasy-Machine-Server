@@ -114,3 +114,4 @@ fieldset.machines legend { font-weight: 600; padding: 0 6px; }
 /* Account page */
 .narrow { max-width: 460px; }
 .narrow form { display: flex; flex-direction: column; gap: 14px; }
+.dash-select { width: auto; min-width: 170px; padding-top: 6px; padding-bottom: 6px; }

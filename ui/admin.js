@@ -102,38 +102,51 @@ function renderMachines() {
 function renderCompanies() {
   const tbody = $("companyRows");
   tbody.replaceChildren();
-  if (!companies.length) { emptyRow(tbody, 6, "No organisations yet."); return; }
+  if (!companies.length) { emptyRow(tbody, 5, "No organisations yet."); return; }
   for (const c of companies) {
     const tr = document.createElement("tr");
     tr.append(cell(c.name));
     tr.append(cell(String(devices.filter((d) => d.company_id === c.company_id).length)));
     tr.append(cell(String(users.filter((u) => u.company_id === c.company_id).length)));
     tr.append(cell(fmtDate(c.created_at)));
-    // One organisation has the PGP dashboard built for it; the rest use the standard one.
-    tr.append(c.own_dashboard ? pill("PGP dashboard", "active") : cell("Standard"));
-    const actions = document.createElement("td");
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "link";
-    toggle.textContent = c.own_dashboard ? "Use standard" : "Use PGP dashboard";
-    toggle.addEventListener("click", () => setDashboardCompany(c, !c.own_dashboard));
-    actions.append(toggle);
-    tr.append(actions);
+    // Which dashboards this organisation's users get. Applies immediately.
+    const td = document.createElement("td");
+    const select = document.createElement("select");
+    select.className = "dash-select";
+    select.setAttribute("aria-label", `Dashboards for ${c.name}`);
+    for (const [value, label] of DASHBOARD_OPTIONS) select.append(new Option(label, value));
+    select.value = c.dashboards || "main";
+    select.addEventListener("change", () => setCompanyDashboards(c, select));
+    td.append(select);
+    tr.append(td);
     tbody.append(tr);
   }
 }
 
-async function setDashboardCompany(company, on) {
-  const current = companies.find((c) => c.own_dashboard);
-  const note = on && current && current.company_id !== company.company_id
-    ? `
+const DASHBOARD_OPTIONS = [
+  ["main", "Main dashboard"],
+  ["customer", "PGP dashboard"],
+  ["both", "Both"],
+];
+const DASHBOARD_CONFIRM = {
+  main: "gets the main dashboard only.",
+  customer: "gets the PGP dashboard only.\n\nIts users lose the machine dashboard, including live control of machines.",
+  both: "gets both dashboards.",
+};
 
-${current.name} goes back to the standard dashboard.` : "";
-  if (!confirm(on ? `Give ${company.name} the PGP dashboard?${note}` : `Move ${company.name} back to the standard dashboard?`)) return;
+async function setCompanyDashboards(company, select) {
+  if (!confirm(`${company.name} ${DASHBOARD_CONFIRM[select.value]}`)) {
+    select.value = company.dashboards;
+    return;
+  }
   try {
-    await api("/dashboard-company", { method: "PUT", body: JSON.stringify({ company_id: on ? company.company_id : null }) });
+    await api(`/companies/${company.company_id}/dashboards`,
+      { method: "PUT", body: JSON.stringify({ dashboards: select.value }) });
     await load();
-  } catch (err) { banner(String(err.message), true); }
+  } catch (err) {
+    select.value = company.dashboards;
+    banner(String(err.message), true);
+  }
 }
 
 function renderUsers() {

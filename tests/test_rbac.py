@@ -125,10 +125,16 @@ class RbacTests(unittest.TestCase):
         pgp = self.client("pgp_view")
         self.assertEqual(pgp.get("/api/customer/overview").json()["device_id"], "pgp_machine")
         self.assertEqual(pgp.get("/api/customer/overview?device_id=acme_machine").status_code, 404)
+        # Acme has the main dashboard only: no PGP dashboard data for its users.
+        self.assertEqual(self.client("acme_view").get("/api/customer/overview").status_code, 403)
+        # Staff see on the PGP dashboard only organisations that have it.
+        self.assertEqual(self.client("op").get("/api/customer/overview?device_id=acme_machine").status_code, 404)
+        boss = self.client("boss")
+        acme_id = {c["name"]: c["company_id"] for c in db.list_companies()}["Acme"]
+        boss.put(f"/api/admin/companies/{acme_id}/dashboards", json={"dashboards": "both"})
         acme = self.client("acme_view")
         self.assertEqual(acme.get("/api/customer/overview").json()["device_id"], "acme_machine")
-        # The PGP dashboard shows PGP machines only, to staff as well.
-        self.assertEqual(self.client("op").get("/api/customer/overview?device_id=acme_machine").status_code, 404)
+        self.assertEqual(acme.get("/api/customer/overview?device_id=pgp_machine").status_code, 404)
 
     def test_logout_and_deactivation_end_sessions(self):
         client = self.client("pgp_view")
@@ -511,28 +517,52 @@ class MachineAdminTests(RbacTests):
         ghost = client.put("/api/admin/devices/ghost_m1/assignment", json={"company_id": ids["Acme"]})
         self.assertEqual(ghost.status_code, 404)
 
-    def test_the_pgp_dashboard_goes_to_the_organisation_chosen_on_admin(self):
+    def test_the_provider_chooses_each_organisations_dashboards(self):
         boss = self.client("boss")
         ids = {c["name"]: c["company_id"] for c in db.list_companies()}
         customer_page = "customer-assets/app.js"
-        # Nothing chosen yet: the organisation named in UFAM_DASHBOARD_COMPANY.
-        self.assertIn(customer_page, self.client("pgp_view").get("/").text)
+        machine_page = 'id="rmcJobCard"'
+
+        def choose(company, dashboards):
+            return boss.put(f"/api/admin/companies/{ids[company]}/dashboards", json={"dashboards": dashboards})
+
+        # Until chosen: the organisation named in UFAM_DASHBOARD_COMPANY has both.
+        listed = {c["name"]: c["dashboards"] for c in boss.get("/api/admin/companies").json()}
+        self.assertEqual(listed, {"PGP Glass": "both", "Acme": "main"})
         self.assertTrue(self.client("pgp_view").get("/api/me").json()["company_dashboard"])
         self.assertFalse(self.client("acme_view").get("/api/me").json()["company_dashboard"])
-        listed = {c["name"]: c["own_dashboard"] for c in boss.get("/api/admin/companies").json()}
-        self.assertEqual(listed, {"PGP Glass": True, "Acme": False})
 
-        self.assertEqual(boss.put("/api/admin/dashboard-company", json={"company_id": ids["Acme"]}).status_code, 200)
-        self.assertIn(customer_page, self.client("acme_view").get("/").text)
-        self.assertNotIn(customer_page, self.client("pgp_view").get("/").text)
-        self.assertTrue(self.client("acme_view").get("/api/me").json()["company_dashboard"])
-        self.assertTrue(boss.get("/api/me").json()["company_dashboard"])
-        self.assertIn("dashboard_company_set", [row["action"] for row in db.list_audit()])
+        # PGP dashboard only: no machine dashboard, by link or by API.
+        self.assertEqual(choose("Acme", "customer").status_code, 200)
+        acme = self.client("acme_view")
+        self.assertIn(customer_page, acme.get("/").text)
+        self.assertIn(customer_page, acme.get("/?view=machine").text)
+        me = acme.get("/api/me").json()
+        self.assertTrue(me["company_dashboard"])
+        self.assertFalse(me["machine_dashboard"])
+        self.assertEqual(acme.get("/sessions", params={"device_id": "acme_machine"}).status_code, 403)
+        self.assertEqual(acme.get("/api/customer/machines").status_code, 200)
 
-        # Only the provider chooses, and only an existing organisation.
-        self.assertEqual(self.client("pgp_admin").put("/api/admin/dashboard-company",
-                                                      json={"company_id": ids["PGP Glass"]}).status_code, 403)
-        self.assertEqual(boss.put("/api/admin/dashboard-company", json={"company_id": 9999}).status_code, 404)
+        # Main dashboard only: no PGP dashboard, by link or by API.
+        self.assertEqual(choose("PGP Glass", "main").status_code, 200)
+        pgp = self.client("pgp_view")
+        self.assertNotIn(customer_page, pgp.get("/").text)
+        self.assertNotIn(customer_page, pgp.get("/?view=customer").text)
+        self.assertFalse(pgp.get("/api/me").json()["company_dashboard"])
+        self.assertEqual(pgp.get("/api/customer/machines").status_code, 403)
+
+        # Both: viewers start on the PGP dashboard, admins on the machine one.
+        self.assertEqual(choose("PGP Glass", "both").status_code, 200)
+        self.assertIn(customer_page, self.client("pgp_view").get("/").text)
+        self.assertIn(machine_page, self.client("pgp_admin").get("/").text)
+        self.assertIn(customer_page, self.client("pgp_admin").get("/?view=customer").text)
+        self.assertIn("company_dashboards_set", [row["action"] for row in db.list_audit()])
+
+        # Only the provider chooses, from the three choices, for a real organisation.
+        self.assertEqual(self.client("pgp_admin").put(f"/api/admin/companies/{ids['PGP Glass']}/dashboards",
+                                                      json={"dashboards": "both"}).status_code, 403)
+        self.assertEqual(choose("Acme", "everything").status_code, 422)
+        self.assertEqual(boss.put("/api/admin/companies/9999/dashboards", json={"dashboards": "main"}).status_code, 404)
 
     def test_customers_cannot_use_the_new_endpoints(self):
         self._register()

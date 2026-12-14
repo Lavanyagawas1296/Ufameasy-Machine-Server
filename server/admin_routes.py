@@ -47,9 +47,9 @@ class NewCompany(BaseModel):
     name: str = Field(min_length=2, max_length=100)
 
 
-class DashboardCompany(BaseModel):
-    # The organisation that gets the PGP dashboard; null gives it to none.
-    company_id: int | None = None
+class CompanyDashboards(BaseModel):
+    # main: machine dashboard only; customer: PGP dashboard only; both.
+    dashboards: str = Field(pattern=r"^(main|customer|both)$")
 
 
 class DeviceStatus(BaseModel):
@@ -169,22 +169,22 @@ def change_user(user_id: int, body: UserChange, request: Request, actor: Current
 
 @router.get("/companies")
 def list_companies(actor: CurrentUser = Depends(_super_admin)):
-    from server.customer_routes import dashboard_company_id
-    chosen = dashboard_company_id()
-    return [{**c, "own_dashboard": c["company_id"] == chosen} for c in db.list_companies()]
+    return [{**c, "dashboards": security.company_dashboards(c["name"], c.get("dashboards"))}
+            for c in db.list_companies()]
 
 
-@router.put("/dashboard-company")
-def choose_dashboard_company(body: DashboardCompany, request: Request,
-                             actor: CurrentUser = Depends(_super_admin)):
-    """Choose the one organisation whose users get the PGP dashboard."""
-    if body.company_id is not None and not any(
-            c["company_id"] == body.company_id for c in db.list_companies()):
+@router.put("/companies/{company_id}/dashboards")
+def set_company_dashboards(company_id: int, body: CompanyDashboards, request: Request,
+                           actor: CurrentUser = Depends(_super_admin)):
+    """Choose the dashboards an organisation's users get. Applies at once."""
+    if not db.set_company_dashboards(company_id, body.dashboards):
         raise HTTPException(status_code=404, detail="Company not found")
-    db.set_dashboard_company(body.company_id)
-    db.add_audit("dashboard_company_set", user_id=actor.user_id, username=actor.username,
-                 target=str(body.company_id), client_ip=_ip(request))
-    return {"company_id": body.company_id}
+    # Permissions come with the cached session: drop the cache so open
+    # sessions pick up the change on their next request.
+    security.clear_session_cache()
+    db.add_audit("company_dashboards_set", user_id=actor.user_id, username=actor.username,
+                 target=str(company_id), detail={"dashboards": body.dashboards}, client_ip=_ip(request))
+    return {"company_id": company_id, "dashboards": body.dashboards}
 
 
 @router.post("/companies", status_code=201)

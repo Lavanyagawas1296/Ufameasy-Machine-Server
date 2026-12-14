@@ -1,4 +1,4 @@
-"""which organisation uses the PGP dashboard (customer_ui), chosen on /admin
+"""which dashboards each organisation gets: main, customer (PGP) or both
 
 Revision ID: 0011
 Revises: 0010
@@ -17,11 +17,11 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # 1 for at most one organisation. While none is chosen, the organisation
-    # named in UFAM_DASHBOARD_COMPANY keeps it, as before.
-    op.add_column('companies', sa.Column('own_dashboard', sa.Integer(), nullable=False,
-                                         server_default=sa.text('0')))
+    # 'main', 'customer' or 'both', chosen by the provider on /admin. Empty
+    # until chosen: then the organisation named in UFAM_DASHBOARD_COMPANY gets
+    # both and every other organisation the main dashboard, as before.
+    op.add_column('companies', sa.Column('dashboards', sa.Text(), nullable=True))
 
 
 def downgrade() -> None:
-    op.drop_column('companies', 'own_dashboard')
+    op.drop_column('companies', 'dashboards')

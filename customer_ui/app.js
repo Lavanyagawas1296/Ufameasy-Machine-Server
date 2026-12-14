@@ -13,6 +13,21 @@ const api = (path) => {
   return deviceParam ? `${url}${url.includes("?") ? "&" : "?"}device_id=${encodeURIComponent(deviceParam)}` : url;
 };
 
+// ------------------------------------------------------------ header links
+// Only the pages this account really has: the machine dashboard (if its
+// organisation has it), the organisation console and own password (admins).
+fetch("api/me", { credentials: "same-origin" })
+  .then((res) => (res.ok ? res.json() : null))
+  .then((me) => {
+    if (!me) return;
+    const perms = me.permissions || [];
+    const admin = perms.includes("manage_users") || perms.includes("manage_company_machines");
+    if ($("machineDashLink")) $("machineDashLink").hidden = !me.machine_dashboard;
+    if ($("orgConsoleLink")) $("orgConsoleLink").hidden = !perms.includes("manage_company_machines") || perms.includes("manage_users");
+    if ($("ownPasswordLink")) $("ownPasswordLink").hidden = !admin;
+  })
+  .catch(() => {});
+
 // ------------------------------------------------------------ machine picker
 async function initMachinePicker() {
   const select = $("machineSelect");

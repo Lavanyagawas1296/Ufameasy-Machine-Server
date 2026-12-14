@@ -26,7 +26,7 @@ from server.state_store import state
 from contextlib import asynccontextmanager
 from server.mqtt_client import start_mqtt
 from server.routes import router
-from server.customer_routes import router as customer_router, dashboard_company_id
+from server.customer_routes import router as customer_router, customer_dashboard_company_ids
 from server.ws_manager import manager
 from server.db import init_db
 from server.db import mark_rmc_inflight_unknown
@@ -356,19 +356,24 @@ async def security_headers_middleware(request: Request, call_next):
 def root(request: Request, view: str | None = None):
     """Serve the dashboard appropriate to the user's role and requested view."""
     user = user_from_request(request)
+    # Which dashboards a customer has is set per organisation on /admin
+    # (security.company_dashboards) and shows up here as permissions.
+    machine = user is not None and user.has(security.VIEW_MACHINE_DASHBOARD)
+    customer = user is not None and user.has(VIEW_CUSTOMER_DASHBOARD) and (
+        not user.is_internal or bool(customer_dashboard_company_ids()))
     if user is None:
         response = RedirectResponse("/login", status_code=303)
-    elif view == "machine" and user.has(security.VIEW_MACHINE_DASHBOARD):
-        # On request only, for customers: the live view with the camera, scoped
-        # to their company's machines with the control features hidden.
+    elif view == "machine" and machine:
         response = _html_page("ui/index.html")
-    elif (user.has(VIEW_MAIN_DASHBOARD) or user.has(security.CONTROL_MACHINE)) and view != "customer":
-        response = _html_page("ui/index.html")
-    elif not user.is_internal and user.company_id != dashboard_company_id():
-        # Only one company has its own dashboard; the others share this one.
-        response = _html_page("ui/index.html")
-    elif user.has(VIEW_CUSTOMER_DASHBOARD):
+    elif view == "customer" and customer:
         response = _customer_static_headers(_html_page("customer_ui/index.html"), request)
+    elif machine and (user.has(VIEW_MAIN_DASHBOARD) or user.has(security.CONTROL_MACHINE) or not customer):
+        # Staff, and anyone who drives machines, start on the machine dashboard.
+        response = _html_page("ui/index.html")
+    elif customer:
+        response = _customer_static_headers(_html_page("customer_ui/index.html"), request)
+    elif machine:
+        response = _html_page("ui/index.html")
     else:
         response = Response("Your account has no dashboard access.", status_code=403)
     # "/" is a different page per user: browsers must never reuse a cached copy
@@ -390,11 +395,11 @@ def _no_store(response: Response) -> Response:
 
 @app.get("/api/me")
 def me(user: CurrentUser = Depends(security.current_user)):
-    # company_dashboard: this user can open the PGP dashboard (their own
-    # organisation's, or as staff the chosen organisation's).
-    company_id = dashboard_company_id()
-    own = company_id is not None and (user.is_internal or user.company_id == company_id)
-    return {**user.public(), "company_dashboard": bool(own and user.has(VIEW_CUSTOMER_DASHBOARD))}
+    # Which dashboards this user can open, for the links between them.
+    customer = user.has(VIEW_CUSTOMER_DASHBOARD) and (
+        not user.is_internal or bool(customer_dashboard_company_ids()))
+    return {**user.public(), "company_dashboard": customer,
+            "machine_dashboard": user.has(security.VIEW_MACHINE_DASHBOARD)}
 
 
 @app.get("/health")

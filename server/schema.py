@@ -40,8 +40,9 @@ companies = Table(
     Column("company_id", Integer, primary_key=True, autoincrement=True),
     Column("name", Text, nullable=False, unique=True),
     Column("created_at", Text, nullable=False),
-    # 1 for the one organisation that uses the PGP dashboard (customer_ui).
-    Column("own_dashboard", Integer, nullable=False, server_default="0"),
+    # Dashboards its users get: 'main', 'customer' (PGP) or 'both'.
+    # NULL until chosen on /admin (see security.company_dashboards).
+    Column("dashboards", Text),
 )
 
 sites = Table(

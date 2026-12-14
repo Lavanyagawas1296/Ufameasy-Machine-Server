@@ -324,7 +324,7 @@ def _init_sqlite() -> None:
                         ("company_disabled", "INTEGER NOT NULL DEFAULT 0")),
             "users": (("all_devices", "INTEGER NOT NULL DEFAULT 1"),),
             "device_credentials": (("broker_hash", "TEXT"),),
-            "companies": (("own_dashboard", "INTEGER NOT NULL DEFAULT 0"),),
+            "companies": (("dashboards", "TEXT"),),
             "sessions": (("gcode_params", "TEXT"),),
             "rmc_server_files": (("company_id", "INTEGER"),),
             "rmc_control_locks": (
@@ -1132,8 +1132,10 @@ def get_login_session(token_hash: str) -> dict | None:
     with connection() as conn:
         row = conn.execute(
             """SELECT s.token_hash, s.user_id, s.created_at, s.last_seen_at, s.expires_at, s.revoked_at,
-                      u.username, u.display_name, u.role, u.company_id, u.is_active
+                      u.username, u.display_name, u.role, u.company_id, u.is_active,
+                      c.name AS company_name, c.dashboards AS company_dashboards
                FROM user_sessions s JOIN users u ON u.user_id = s.user_id
+               LEFT JOIN companies c ON c.company_id = u.company_id
                WHERE s.token_hash = ?""",
             (token_hash,),
         ).fetchone()
@@ -1358,9 +1360,8 @@ def list_companies() -> list[dict]:
         return [dict(r) for r in conn.execute("SELECT * FROM companies ORDER BY name").fetchall()]
 
 
-def set_dashboard_company(company_id: int | None) -> None:
-    """Give the PGP dashboard to one organisation (None: to none)."""
+def set_company_dashboards(company_id: int, dashboards: str) -> bool:
+    """'main', 'customer' or 'both' for one organisation."""
     with transaction() as conn:
-        conn.execute("UPDATE companies SET own_dashboard = 0 WHERE own_dashboard <> 0")
-        if company_id is not None:
-            conn.execute("UPDATE companies SET own_dashboard = 1 WHERE company_id = ?", (company_id,))
+        return conn.execute("UPDATE companies SET dashboards = ? WHERE company_id = ?",
+                            (dashboards, company_id)).rowcount > 0
