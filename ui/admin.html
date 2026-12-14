@@ -173,18 +173,25 @@
 </dialog>
 <!-- A machine password, shown once. -->
 <dialog id="secretDialog" class="dialog">
-  <h2>Machine settings</h2>
-  <p class="dialog-sub">For <strong id="secretDevice"></strong>.</p>
-  <label>1. Put these in UFAMeasy's <code>.env</code> on the machine PC
+  <h2>Machine ready</h2>
+  <p class="dialog-sub">On the machine PC, enter these in UFAMeasy's <strong>Connect Machine</strong> window.
+    The machine can connect straight away.</p>
+  <div class="secret-row">
+    <span class="secret-label">Device ID</span>
+    <input id="secretDevice" readonly spellcheck="false">
+    <button type="button" class="ghost" data-copy="secretDevice">Copy</button>
+  </div>
+  <div class="secret-row">
+    <span class="secret-label">Password</span>
+    <input id="secretPassword" readonly spellcheck="false">
+    <button type="button" class="ghost" data-copy="secretPassword">Copy</button>
+  </div>
+  <details class="secret-more">
+    <summary>Setting up with a .env file instead</summary>
     <textarea id="secretValue" rows="7" readonly spellcheck="false"></textarea>
-  </label>
-  <div class="actions"><button type="button" class="ghost" id="secretCopy">Copy settings</button></div>
-  <label>2. Run this on the VPS, in the project folder (MQTT login)
-    <textarea id="secretBroker" rows="4" readonly spellcheck="false"></textarea>
-  </label>
-  <div class="actions"><button type="button" class="ghost" id="secretBrokerCopy">Copy command</button></div>
-  <p class="dialog-warn">Shown only now — the server keeps just a hash. If it is
-    lost, use "Rotate password".</p>
+    <div class="actions"><button type="button" class="ghost" data-copy="secretValue">Copy .env lines</button></div>
+  </details>
+  <p class="dialog-warn">Shown only now. If the password is lost, use "Rotate password".</p>
   <div class="actions">
     <small id="secretCopied"></small>
     <span class="spacer"></span>

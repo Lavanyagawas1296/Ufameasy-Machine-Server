@@ -230,10 +230,12 @@ function wireForm(formId, buttonId, submit) {
   }
 }
 
-// A machine password is shown exactly once: only its hash is kept.
+// A machine password is shown exactly once: only its hash is kept. The server
+// adds the machine's broker login by itself, so there is nothing to run anywhere.
 function showMachinePassword({ device_id: id, password, machine_host: machineHost }) {
   const host = machineHost || "<VPS Tailscale IP>";
-  $("secretDevice").textContent = id;
+  $("secretDevice").value = id;
+  $("secretPassword").value = password;
   $("secretValue").value = [
     `UFAMEASY_DEVICE_ID=${id}`,
     `UFAMEASY_DEVICE_PASSWORD=${password}`,
@@ -243,11 +245,8 @@ function showMachinePassword({ device_id: id, password, machine_host: machineHos
     `UFAMEASY_MQTT_USERNAME=${id}`,
     `UFAMEASY_MQTT_PASSWORD=${password}`,
   ].join("\n");
-  // The broker still reads its own password file, so this account is added there.
-  $("secretBroker").value =
-    `docker run --rm -v "$PWD/deploy/mosquitto:/c" eclipse-mosquitto:2 mosquitto_passwd -b /c/passwd ${id} '${password}'`
-    + " && sudo chown 1883:1883 deploy/mosquitto/passwd && sudo chmod 600 deploy/mosquitto/passwd"
-    + " && docker compose kill -s HUP mosquitto";
+  $("secretCopied").textContent = "";
+  $("secretDialog").querySelector("details").open = false;
   $("secretDialog").showModal();
 }
 
@@ -261,13 +260,13 @@ async function copyField(field) {
   }
   $("secretCopied").textContent = "Copied.";
 }
-$("secretCopy").addEventListener("click", () => copyField($("secretValue")));
-$("secretBrokerCopy").addEventListener("click", () => copyField($("secretBroker")));
+for (const button of $("secretDialog").querySelectorAll("[data-copy]")) {
+  button.addEventListener("click", () => copyField($(button.dataset.copy)));
+}
 $("secretClose").addEventListener("click", () => $("secretDialog").close());
 // Nothing is left in the page once the box is closed, Esc included.
 $("secretDialog").addEventListener("close", () => {
-  $("secretValue").value = "";
-  $("secretBroker").value = "";
+  for (const id of ["secretDevice", "secretPassword", "secretValue"]) $(id).value = "";
   $("secretCopied").textContent = "";
 });
 

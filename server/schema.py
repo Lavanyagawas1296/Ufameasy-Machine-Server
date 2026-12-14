@@ -90,6 +90,8 @@ device_credentials = Table(
     Column("device_id", Text, ForeignKey("devices.device_id"), nullable=False),
     # argon2 hash; the password itself is never stored and cannot be read back.
     Column("password_hash", Text, nullable=False),
+    # The same password in Mosquitto's password-file format (server/broker_accounts.py).
+    Column("broker_hash", Text),
     Column("created_at", Text, nullable=False),
     Column("created_by", Integer, ForeignKey("users.user_id"), nullable=True),
     Column("expires_at", Text),

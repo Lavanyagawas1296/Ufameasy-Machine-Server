@@ -238,10 +238,20 @@ class OwnPasswordTests(OrgAdminCase):
         self.client("pgp_admin", "brand-new-pass-1")
         self.assertIn("password_changed", [row["action"] for row in db.list_audit()])
 
-    def test_every_signed_in_user_has_the_account_page(self):
-        self.assertEqual(self.client("op").get("/account").status_code, 200)
+    def test_only_admins_have_the_account_page(self):
+        self.assertEqual(self.client("pgp_admin").get("/account").status_code, 200)
+        self.assertEqual(self.client("boss").get("/account").status_code, 200)
         self.assertEqual(TestClient(self.main.app).get("/account", follow_redirects=False).headers["location"],
                          "/login")
+        self.add_member("pgp_view")
+        viewer = self.client("pgp_view", "member-pass-123")
+        self.assertEqual(viewer.get("/account", follow_redirects=False).headers["location"], "/")
+        refused = viewer.post("/api/me/password", json={"current_password": "member-pass-123",
+                                                        "new_password": "brand-new-pass-1"})
+        self.assertEqual(refused.status_code, 403)
+        self.client("pgp_view", "member-pass-123")   # unchanged
+        self.assertEqual(self.client("op").post("/api/me/password", json={
+            "current_password": PASSWORD, "new_password": "brand-new-pass-1"}).status_code, 403)
         self.assertEqual(TestClient(self.main.app).post("/api/me/password", json={
             "current_password": PASSWORD, "new_password": "brand-new-pass-1"}).status_code, 401)
 

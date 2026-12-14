@@ -2602,7 +2602,7 @@
         <div class="user-chip"><div class="user-avatar" id="userAvatar" title="">?</div><div class="user-chip-text"><strong id="userName">—</strong><span id="userRole"></span></div></div>
         <a id="adminLink" href="/admin" class="action-btn" style="padding:5px 10px;text-decoration:none;display:none;">Administration</a>
         <a id="orgLink" href="/org" class="action-btn" style="padding:5px 10px;text-decoration:none;display:none;">Organisation</a>
-        <a id="accountLink" href="/account" class="action-btn" style="padding:5px 10px;text-decoration:none;">My password</a>
+        <a id="accountLink" href="/account" class="action-btn" style="padding:5px 10px;text-decoration:none;display:none;">My password</a>
         <button id="logoutBtn" type="button" class="action-btn" style="padding:5px 10px;">Log out</button>
       </div>
     </header>
@@ -3774,6 +3774,9 @@
       if (adminLink && perms.includes('manage_users')) adminLink.style.display = '';
       const orgLink = document.getElementById('orgLink');
       if (orgLink && !perms.includes('manage_users') && perms.includes('manage_company_machines')) orgLink.style.display = '';
+      // Only providers and organisation admins change passwords; everyone else asks their admin.
+      const accountLink = document.getElementById('accountLink');
+      if (accountLink && (perms.includes('manage_users') || perms.includes('manage_company_machines'))) accountLink.style.display = '';
       // Customers get the same dashboard, without anything that drives the
       // machine. The server refuses those calls for them regardless; this just
       // keeps the page honest about what they can do.

@@ -42,8 +42,11 @@ services:
       UFAM_DATA_DIR: /data
       # Only nginx can reach this container, so its X-Forwarded-* headers are trusted.
       TRUST_PROXY_HEADERS: "1"
+      # Machine logins for the broker, written whenever /admin changes a machine.
+      UFAM_BROKER_ACCOUNTS_FILE: /broker/machines.passwd
     volumes:
       - server-data:/data
+      - broker-accounts:/broker
     expose:
       - "8000"
     depends_on:
@@ -97,9 +100,13 @@ services:
   mosquitto:
     image: eclipse-mosquitto:2
     restart: unless-stopped
+    # Adds the machine accounts the server writes to the broker's own
+    # passwd file and reloads the broker when they change (no restart).
+    command: ["/bin/sh", "/mosquitto/config/start.sh"]
     volumes:
       - ./deploy/mosquitto:/mosquitto/config
       - mosquitto-data:/mosquitto/data
+      - broker-accounts:/broker:ro
     ports:
       - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:1883:1883"
 
@@ -129,3 +136,4 @@ volumes:
   server-data:
   postgres-data:
   mosquitto-data:
+  broker-accounts:

@@ -95,6 +95,8 @@ async def lifespan(app: FastAPI):
             customer_stats.seed_machine_status(customer_config.CUSTOMER_DEVICE_ID)
         except customer_stats.CustomerDataError:
             pass
+    from server import broker_accounts
+    broker_accounts.sync()
     start_mqtt()
     telemetry_task = asyncio.create_task(_customer_telemetry_notifications())
     housekeeping_task = asyncio.create_task(_housekeeping())
@@ -134,7 +136,8 @@ async def _housekeeping() -> None:
             except Exception:
                 logger.exception("Telemetry retention purge failed")
         await asyncio.sleep(HOUSEKEEPING_INTERVAL_S)
-        for job in (server_db.purge_expired_login_sessions,):
+        from server import broker_accounts
+        for job in (server_db.purge_expired_login_sessions, broker_accounts.sync):
             try:
                 await asyncio.to_thread(job)
             except Exception:
@@ -432,9 +435,12 @@ def org_page(request: Request):
 
 @app.get("/account", include_in_schema=False)
 def account_page(request: Request):
-    """Change your own password. Every signed-in user has it."""
-    if user_from_request(request) is None:
+    """Change your own password: providers and organisation admins only."""
+    user = user_from_request(request)
+    if user is None:
         return _no_store(RedirectResponse("/login", status_code=303))
+    if not security.manages_passwords(user):
+        return _no_store(RedirectResponse("/", status_code=303))
     return _no_store(_html_page("ui/account.html"))
 
 

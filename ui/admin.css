@@ -91,6 +91,15 @@ table.data { width: 100%; border-collapse: separate; border-spacing: 0; backgrou
 .dialog .actions { align-items: center; }
 .dialog .spacer { flex: 1; }
 
+/* New machine: device ID and password, each with its own Copy button */
+#secretDialog { width: min(540px, 94vw); }
+.secret-row { display: grid; grid-template-columns: 82px 1fr auto; gap: 10px; align-items: center; margin-top: 10px; }
+.secret-label { font-size: 13px; font-weight: 600; color: var(--heading); }
+.secret-row input { font: 13px ui-monospace, SFMono-Regular, Consolas, monospace; min-width: 0; }
+.secret-more { margin-top: 16px; font-size: 13px; color: var(--muted); }
+.secret-more summary { cursor: pointer; }
+.secret-more textarea { width: 100%; margin-top: 10px; }
+
 /* Organisation console: choosing the machines a user may use */
 fieldset.machines { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin: 18px 0 0;
   background: var(--soft); }

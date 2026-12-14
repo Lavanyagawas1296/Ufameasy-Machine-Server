@@ -5,7 +5,8 @@
                passwords, choose which machines each may use, enable/disable;
              - machines: list them, enable or disable them for the
                organisation (registering and removing stays with the provider).
-/api/me/password   any signed-in user changes their own password.
+/api/me/password   providers and organisation admins change their own password.
+                   Viewers and operators cannot: their admin sets and resets it.
 
 Another company's users and machines answer 404, never 403, so their existence
 cannot be probed.
@@ -207,7 +208,9 @@ def change_machine(device_id: str, body: MachineChange, request: Request,
 # ------------------------------------------------------------- own password
 @router.post("/api/me/password", status_code=204)
 def change_own_password(body: PasswordChange, request: Request, user: CurrentUser = Depends(current_user)):
-    """Any user changes their own password. Their other sessions are ended."""
+    """A provider or organisation admin changes their own password; other sessions end."""
+    if not security.manages_passwords(user):
+        raise HTTPException(status_code=403, detail="Ask your organisation's admin to change your password")
     account = db.get_user_with_hash(user.username)
     if account is None or not security.verify_password(account.get("password_hash"), body.current_password):
         db.add_audit("password_change_failed", user_id=user.user_id, username=user.username,

@@ -323,6 +323,7 @@ def _init_sqlite() -> None:
             "devices": (("machine_ip", "TEXT"), ("company_id", "INTEGER"), ("site_id", "INTEGER"),
                         ("company_disabled", "INTEGER NOT NULL DEFAULT 0")),
             "users": (("all_devices", "INTEGER NOT NULL DEFAULT 1"),),
+            "device_credentials": (("broker_hash", "TEXT"),),
             "sessions": (("gcode_params", "TEXT"),),
             "rmc_server_files": (("company_id", "INTEGER"),),
             "rmc_control_locks": (
@@ -452,12 +453,14 @@ def ensure_company(name: str) -> int:
 
 def create_device_credential(device_id: str, password_hash: str, *,
                              created_by: int | None = None,
-                             expires_at: str | None = None) -> int:
+                             expires_at: str | None = None,
+                             broker_hash: str | None = None) -> int:
     with transaction() as conn:
         conn.execute(
-            """INSERT INTO device_credentials (device_id, password_hash, created_at, created_by, expires_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            (device_id, password_hash, _now_iso(), created_by, expires_at),
+            """INSERT INTO device_credentials
+                   (device_id, password_hash, broker_hash, created_at, created_by, expires_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (device_id, password_hash, broker_hash, _now_iso(), created_by, expires_at),
         )
         return int(conn.execute(
             "SELECT MAX(credential_id) FROM device_credentials WHERE device_id = ?", (device_id,)
@@ -476,6 +479,29 @@ def live_device_credentials(device_id: str) -> list[dict]:
             (device_id, now),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def broker_accounts() -> list[tuple[str, str]]:
+    """(device_id, broker_hash) of every machine that may log in to the broker.
+
+    A suspended machine has none. Otherwise its newest live password that has
+    a broker hash, so a rotation replaces the old one.
+    """
+    now = _now_iso()
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT c.device_id, c.broker_hash FROM device_credentials c
+               JOIN devices d ON d.device_id = c.device_id
+               WHERE c.broker_hash IS NOT NULL AND c.revoked_at IS NULL
+                 AND (c.expires_at IS NULL OR c.expires_at > ?)
+                 AND COALESCE(d.status, 'provisioned') <> 'suspended'
+               ORDER BY c.device_id, c.credential_id DESC""",
+            (now,),
+        ).fetchall()
+    newest: dict[str, str] = {}
+    for row in rows:
+        newest.setdefault(row[0], row[1])
+    return sorted(newest.items())
 
 
 def touch_device_credential(credential_id: int) -> None:

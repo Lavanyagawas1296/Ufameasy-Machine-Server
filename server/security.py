@@ -248,6 +248,12 @@ def end_login_session(token: str | None) -> None:
         _session_cache.pop(token_hash, None)
 
 
+def manages_passwords(user: "CurrentUser") -> bool:
+    """Providers and organisation admins change their own password. Everyone
+    else (staff operators, org viewers and operators) has it set by an admin."""
+    return user.has(MANAGE_USERS) or user.has(MANAGE_COMPANY_MACHINES)
+
+
 def forget_user_sessions(user_id: int, except_token_hash: str | None = None) -> None:
     """Revoke every session of a user (password change, deactivation, role change).
 

@@ -22,8 +22,8 @@ COPY customer_ui ./customer_ui
 COPY static ./static
 
 RUN useradd --create-home --uid 10001 app \
-    && mkdir -p /data \
-    && chown app:app /data
+    && mkdir -p /data /broker \
+    && chown app:app /data /broker
 USER app
 
 EXPOSE 8000

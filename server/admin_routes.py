@@ -12,7 +12,7 @@ import os
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from server import db, security
+from server import broker_accounts, db, security
 from server.security import (
     MANAGE_COMPANY_USERS,
     ORG_MEMBER_ROLES,
@@ -76,9 +76,11 @@ def _issue_credential(device_id: str, actor: CurrentUser, request: Request, *,
     """Mint a machine password, store only its hash, and return it once."""
     password = security.generate_device_password()
     credential_id = db.create_device_credential(
-        device_id, security.hash_password(password), created_by=actor.user_id)
+        device_id, security.hash_password(password), created_by=actor.user_id,
+        broker_hash=broker_accounts.mosquitto_hash(password))
     db.add_audit(action, user_id=actor.user_id, username=actor.username, target=device_id,
                  detail={**(detail or {}), "credential_id": credential_id}, client_ip=_ip(request))
+    broker_accounts.sync()
     return password
 
 
@@ -246,6 +248,7 @@ def change_device(device_id: str, body: DeviceChange, request: Request,
         db.set_device_status(device_id, status)
         db.add_audit("device_enabled" if body.enabled else "device_disabled", user_id=actor.user_id,
                      username=actor.username, target=device_id, client_ip=_ip(request))
+        broker_accounts.sync()
     return next(d for d in db.list_devices() if d["device_id"] == device_id)
 
 
@@ -280,6 +283,7 @@ def revoke_credential(device_id: str, credential_id: int, request: Request,
         raise HTTPException(status_code=404, detail="Credential not found or already revoked")
     db.add_audit("device_credential_revoked", user_id=actor.user_id, username=actor.username,
                  target=device_id, detail={"credential_id": credential_id}, client_ip=_ip(request))
+    broker_accounts.sync()
     return {"revoked": credential_id}
 
 
@@ -292,6 +296,7 @@ def change_device_status(device_id: str, body: DeviceStatus, request: Request,
     db.set_device_status(device_id, body.status)
     db.add_audit("device_status_changed", user_id=actor.user_id, username=actor.username,
                  target=device_id, detail={"status": body.status}, client_ip=_ip(request))
+    broker_accounts.sync()
     return {"device_id": device_id, "status": body.status}
 
 
