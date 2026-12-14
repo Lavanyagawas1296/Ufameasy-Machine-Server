@@ -447,7 +447,7 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
     gap: 20px; min-height: 64px; padding: 0;
   }
   .brand { align-items: center; gap: 10px; }
-  .brand-logo { width: 29px; height: 32px; flex: none; }
+  .brand-logo { width: 32px; height: 32px; flex: none; }
   .product-name { font-weight: 600; font-size: 1.25rem; color: var(--navy); }
   .product-sub { color: var(--muted); font-size: 13px; }
   .page-nav {
@@ -536,7 +536,7 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
 
   /* Header */
   .print-header { display: grid; grid-template-columns: 16mm minmax(0,1fr) auto; column-gap: 4mm; align-items: start; height: 20mm; border-bottom: .9pt solid var(--navy); flex: none; }
-  .print-logo { display: block; width: 14.5mm; height: 16mm; }
+  .print-logo { display: block; width: 16mm; height: 16mm; }
   .print-h1 { font-size: 20pt; font-weight: 700; line-height: 1; padding-top: 1mm; }
   .print-sub { font-size: 10pt; color: var(--muted); margin-top: 1.5mm; }
   .print-meta { margin: 0; padding-top: 1mm; font-size: 10pt; text-align: right; }
