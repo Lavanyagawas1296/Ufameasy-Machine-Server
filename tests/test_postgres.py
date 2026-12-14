@@ -12,7 +12,7 @@ TEST_URL = os.getenv("TEST_DATABASE_URL", "").strip()
 
 _TABLES = (
     "telemetry_events, rmc_command_history, rmc_commands, rmc_control_locks, rmc_lock_events, "
-    "rmc_server_files, gcode_files, param_snapshots, slice_data, runtime_log, "
+    "rmc_server_files, gcode_files, gcode_file_devices, device_shares, device_credentials, param_snapshots, slice_data, runtime_log, "
     "sessions, devices, user_sessions, audit_log, users, sites, companies"
 )
 
@@ -20,7 +20,8 @@ _TABLES = (
 @unittest.skipUnless(TEST_URL.startswith("postgresql"), "TEST_DATABASE_URL not configured")
 class PostgresBackendTests(unittest.TestCase):
     def setUp(self):
-        self.env = patch.dict(os.environ, {"DATABASE_URL": TEST_URL, "UFAM_INGEST_KEY": "test-key"})
+        self.env = patch.dict(os.environ, {"DATABASE_URL": TEST_URL, "UFAM_INGEST_KEY": "test-key",
+             "UFAM_ALLOW_LEGACY_INGEST_KEY": "1"})
         self.env.start()
         from server import db
 
@@ -55,6 +56,45 @@ class PostgresBackendTests(unittest.TestCase):
         self.assertEqual(db.get_running_sessions(), [])
         db.delete_session("s1")
         self.assertEqual(db.list_sessions(), [])
+
+    def test_machine_credentials_view_for_the_mqtt_broker(self):
+        db = self.db
+        company = db.ensure_company("PGP Glass")
+        for device in ("m1", "m2", "m3"):
+            db.assign_device(device, company, db.ensure_site(company, "Main"))
+        db.create_device_credential("m1", "old-hash")
+        db.create_device_credential("m1", "new-hash")
+        revoked = db.create_device_credential("m2", "revoked-hash")
+        db.revoke_device_credential(revoked)
+        db.create_device_credential("m2", "expired-hash", expires_at="2020-01-01T00:00:00+00:00")
+        db.create_device_credential("m3", "m3-hash")
+        db.set_device_status("m3", "suspended")
+        with db.connection() as conn:
+            rows = {r["device_id"]: r for r in conn.execute("SELECT * FROM machine_credentials").fetchall()}
+        self.assertEqual(set(rows), {"m1", "m3"})  # one row per machine, only live passwords
+        self.assertEqual((rows["m1"]["password_hash"], rows["m1"]["enabled"]), ("new-hash", True))
+        self.assertFalse(rows["m3"]["enabled"])
+
+    def test_company_scoping(self):
+        db = self.db
+        a, b = db.ensure_company("A"), db.ensure_company("B")
+        db.assign_device("m1", a, db.ensure_site(a, "Main"))
+        db.share_device("m1", b)
+        db.share_device("m1", b)
+        self.assertEqual(db.company_device_ids(b), ["m1"])
+        self.assertEqual([d["company_id"] for d in db.list_company_devices(b)], [a])
+        for file_id, company in (("f-a", a), ("f-b", b), ("f-staff", None)):
+            db.create_rmc_server_file(file_id, "part.nc", 1, "s" * 64, "u", "2026-01-01", file_id, company)
+        self.assertEqual([f["file_id"] for f in db.list_rmc_server_files(b)], ["f-b"])
+        self.assertEqual(len(db.list_rmc_server_files()), 3)
+        self.assertEqual(db.get_rmc_server_file_by_sha256("s" * 64)["file_id"], "f-staff")
+        with self.assertRaises(db.IntegrityError):
+            db.create_rmc_server_file("f-2", "part.nc", 1, "s" * 64, "u", "2026-01-01", "f-2", None)
+        db.link_gcode_to_device("s" * 64, "m1", "part.nc")
+        db.link_gcode_to_device("s" * 64, "m1", "renamed.nc")
+        from server import customer_stats
+        with customer_stats.device_scope("m1"):  # valid SQL on PostgreSQL; nothing on disk
+            self.assertIsNone(customer_stats._available_gcode_file("renamed.nc"))
 
     def test_rmc_commands_locks_and_files(self):
         db = self.db
@@ -121,14 +161,15 @@ class PostgresBackendTests(unittest.TestCase):
              "payload": {"status": "started"}},
             {"event_id": "b", "timestamp": "09/12/2026 11:00:00.000 AM", "event_type": "PrintJobEvent",
              "payload": {"status": "completed"}},
-        ])
+        ], "device_001")
         count = routes._count_finished_jobs(None, timedelta(days=1), now=datetime(2026, 12, 9, 12))
         self.assertEqual(count, 1)
         self.assertEqual(routes._count_finished_jobs(None, timedelta(days=1), now=datetime(2026, 12, 9, 12),
                                                      device_id="other_machine"), 0)
-        logs = routes._local_log_rows(10)
+        logs = routes._local_log_rows("device_001", 10)
         self.assertEqual([r["event_id"] for r in logs], ["b", "a"])
         self.assertEqual(json.loads(logs[0]["payload"]), {"status": "completed"})
+        self.assertEqual(routes._local_log_rows("other_machine", 10), [])
 
     def test_customer_telemetry_is_scoped_to_its_machine(self):
         from server import customer_stats

@@ -26,7 +26,7 @@ from server.state_store import state
 from contextlib import asynccontextmanager
 from server.mqtt_client import start_mqtt
 from server.routes import router
-from server.customer_routes import router as customer_router
+from server.customer_routes import router as customer_router, dashboard_company_id
 from server.ws_manager import manager
 from server.db import init_db
 from server.db import mark_rmc_inflight_unknown
@@ -98,10 +98,11 @@ async def lifespan(app: FastAPI):
     start_mqtt()
     telemetry_task = asyncio.create_task(_customer_telemetry_notifications())
     housekeeping_task = asyncio.create_task(_housekeeping())
+    company_devices_task = asyncio.create_task(_refresh_company_devices())
     try:
         yield
     finally:
-        for task in (telemetry_task, housekeeping_task):
+        for task in (telemetry_task, housekeeping_task, company_devices_task):
             task.cancel()
             try:
                 await task
@@ -143,8 +144,10 @@ _docs_enabled = os.getenv("UFAMEASY_DOCS") == "1"
 
 # ---------------------------------------------------------------------------
 # Role-aware live updates
-# Internal staff (main dashboard) receive every MQTT broadcast.  Customer
-# connections receive only a summarised status for their own machine.
+# Internal staff (main dashboard) receive every MQTT broadcast.  A customer on
+# the same live dashboard receives the same messages, but only about their own
+# company's machines.  The customer report page receives only a summarised status
+# for the machine it shows.
 # ---------------------------------------------------------------------------
 
 _raw_manager_broadcast = manager.broadcast
@@ -179,7 +182,10 @@ async def _role_aware_broadcast(data: dict, predicate=None) -> None:
     if predicate is not None:
         await _raw_manager_broadcast(data, predicate=predicate)
         return
-    await _raw_manager_broadcast(data, predicate=_is_internal_connection)
+    source = data.get("device_id") if isinstance(data, dict) else None
+    # A message that names no machine goes to staff only.
+    await _raw_manager_broadcast(data, predicate=lambda meta: _is_internal_connection(meta) or (
+        source is not None and source in meta.get("machine_devices", ())))
     if not isinstance(data, dict):
         return
     customer_devices = manager.customer_devices()
@@ -207,6 +213,20 @@ async def _role_aware_broadcast(data: dict, predicate=None) -> None:
 
 
 manager.broadcast = _role_aware_broadcast
+
+COMPANY_DEVICES_REFRESH_S = 10
+
+
+async def _refresh_company_devices() -> None:
+    """Keep open customer connections in step with machine assignment changes."""
+    while True:
+        await asyncio.sleep(COMPANY_DEVICES_REFRESH_S)
+        for _ws, meta in manager.company_connections():
+            try:
+                meta["machine_devices"] = frozenset(
+                    await asyncio.to_thread(server_db.company_device_ids, meta["company_id"]))
+            except Exception:
+                logger.exception("Could not refresh the machines of company %s", meta.get("company_id"))
 
 
 async def _customer_telemetry_notifications() -> None:
@@ -245,6 +265,14 @@ app.mount(
     "/customer-assets",
     GZipMiddleware(StaticFiles(directory="customer_ui", html=True), minimum_size=501),
     name="customer-assets",
+)
+
+# Super admin console. Served from ui/ like the staff dashboard; the page itself
+# is guarded below and every endpoint it calls requires MANAGE_USERS.
+app.mount(
+    "/admin-assets",
+    GZipMiddleware(StaticFiles(directory="ui"), minimum_size=501),
+    name="admin-assets",
 )
 
 _CUSTOMER_CSP = (
@@ -316,11 +344,18 @@ async def security_headers_middleware(request: Request, call_next):
 
 @app.get("/")
 def root(request: Request, view: str | None = None):
-    """Serve the dashboard for the user's role (main for staff, customer for customers)."""
+    """Serve the dashboard appropriate to the user's role and requested view."""
     user = user_from_request(request)
     if user is None:
         response = RedirectResponse("/login", status_code=303)
-    elif user.has(VIEW_MAIN_DASHBOARD) and view != "customer":
+    elif view == "machine" and user.has(security.VIEW_MACHINE_DASHBOARD):
+        # On request only, for customers: the live view with the camera, scoped
+        # to their company's machines with the control features hidden.
+        response = _html_page("ui/index.html")
+    elif (user.has(VIEW_MAIN_DASHBOARD) or user.has(security.CONTROL_MACHINE)) and view != "customer":
+        response = _html_page("ui/index.html")
+    elif not user.is_internal and user.company_id != dashboard_company_id():
+        # Only one company has its own dashboard; the others share this one.
         response = _html_page("ui/index.html")
     elif user.has(VIEW_CUSTOMER_DASHBOARD):
         response = _customer_static_headers(_html_page("customer_ui/index.html"), request)
@@ -359,48 +394,80 @@ def customer_redirect():
     return RedirectResponse("/?view=customer", status_code=303)
 
 
+@app.get("/admin", include_in_schema=False)
+def admin_page(request: Request):
+    """The administration console: companies, machines and users.
+
+    Only internal administrators may open it. Anyone else is sent to their own
+    dashboard rather than shown an error, so a customer who guesses the URL
+    simply lands where they belong.
+    """
+    user = user_from_request(request)
+    if user is None:
+        return _no_store(RedirectResponse("/login", status_code=303))
+    if not user.has(security.MANAGE_USERS):
+        return _no_store(RedirectResponse("/", status_code=303))
+    return _no_store(_html_page("ui/admin.html"))
+
+
 @app.get("/login")
 def login_page(request: Request):
     return _no_store(_customer_static_headers(_html_page("customer_ui/login.html"), request))
 
 
-_LOGIN_LIMIT_KEY = "\0login"  # cannot collide with a real username
-
-
+# Login throttling is keyed per (account, IP). It used to keep a second,
+# IP-only bucket as well, which locked every account on a shared office IP out
+# of the dashboard once five attempts failed between them -- and behind nginx,
+# where every request carries the proxy's address, that was one global counter
+# for the whole deployment.
 @app.post("/login")
 def login(credentials: LoginRequest, request: Request):
     client_ip = _client_ip(request)
-    username_key = credentials.username or "\0empty"
+    # A trailing space is invisible in the login field but makes the username
+    # miss. Logins are already case-insensitive; treat surrounding space the
+    # same way.
+    username = (credentials.username or "").strip()
+    username_key = username or "\0empty"
     with _unlock_failures_lock:
-        attempts = _unlock_failures.get((_LOGIN_LIMIT_KEY, client_ip))
-        user_attempts = _unlock_failures.get((username_key, client_ip))
         now = time.monotonic()
-        if ((attempts and len(attempts) >= 5 and now - attempts[0] < 600) or (user_attempts and len(user_attempts) >= 5 and now - user_attempts[0] < 600)):
-            raise HTTPException(
-                status_code=429,
-                detail="Invalid username or password",
-                headers={"Retry-After": "600"},
-            )
-    account = server_db.get_user_with_hash(credentials.username)
+        attempts = _unlock_failures.get((username_key, client_ip))
+        # Prune here too: this gate returns before the recording helper runs, so
+        # without it the window would be measured from an attempt that expired.
+        while attempts and now - attempts[0] >= 600:
+            attempts.popleft()
+        locked_for = (max(1, int(600 - (now - attempts[0])) + 1)
+                      if attempts and len(attempts) >= 5 else None)
+    if locked_for is not None:
+        # Record it: the gate returns before verify_password, so without this a
+        # lockout leaves no trace and reads as "the password is wrong".
+        server_db.add_audit("login_locked_out", username=username[:100], client_ip=client_ip)
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed attempts. Try again later.",
+            headers={"Retry-After": str(locked_for)},
+        )
+    account = server_db.get_user_with_hash(username)
     valid = security.verify_password(account["password_hash"] if account else None, credentials.password)
     if not valid or not account or not account.get("is_active"):
-        failed_control_unlock_retry_after(_LOGIN_LIMIT_KEY, client_ip, window_seconds=600)
         retry_after = failed_control_unlock_retry_after(username_key, client_ip, window_seconds=600)
-        logger.warning("Failed login attempt for username=%r ip=%s", credentials.username, client_ip)
-        server_db.add_audit("login_failed", username=credentials.username[:100], client_ip=client_ip,
+        logger.warning("Failed login attempt for username=%r ip=%s", username, client_ip)
+        server_db.add_audit("login_failed", username=username[:100], client_ip=client_ip,
                             detail="inactive account" if valid and account else None)
         if retry_after is not None:
+            # Distinct from a wrong password: otherwise the right password also
+            # reads as "invalid" and nobody can tell they are locked out.
             raise HTTPException(
                 status_code=429,
-                detail="Invalid username or password",
+                detail="Too many failed attempts. Try again later.",
                 headers={"Retry-After": str(retry_after)},
             )
         raise HTTPException(status_code=401, detail="Invalid username or password")
-    clear_failed_control_unlocks(_LOGIN_LIMIT_KEY, client_ip)
     clear_failed_control_unlocks(username_key, client_ip)
     token = security.create_login_session(account, client_ip, request.headers.get("user-agent"))
     server_db.add_audit("login", user_id=account["user_id"], username=account["username"], client_ip=client_ip)
-    response = JSONResponse({"authenticated": True, "role": account["role"], "redirect": "/"})
+    # Administrators work in the console, everyone else on the machine dashboard.
+    landing = "/admin" if security.MANAGE_USERS in security.PERMISSIONS.get(account["role"], ()) else "/"
+    response = JSONResponse({"authenticated": True, "role": account["role"], "redirect": landing})
     response.set_cookie(
         key=AUTH_COOKIE_NAME,
         value=token,
@@ -497,7 +564,8 @@ def control_status(request: Request, username: str = Depends(require_auth)):
 def favicon():
     return Response(status_code=204)
 
-@app.get("/events", dependencies=[Depends(require_auth)])
+# Events of every machine together: staff only.
+@app.get("/events", dependencies=[Depends(security.require_permission(VIEW_MAIN_DASHBOARD))])
 def get_events():
     return state.events
 
@@ -522,9 +590,13 @@ async def websocket_endpoint(websocket: WebSocket):
     if user is None or not _websocket_origin_allowed(websocket):
         await websocket.close(code=1008)
         return
-    customer_view = (
-        not user.has(VIEW_MAIN_DASHBOARD) or websocket.query_params.get("view") == "customer"
-    )
+    view = websocket.query_params.get("view")
+    # The live machine dashboard (ui/index.html) asks for view=machine; the
+    # customer report page does not and keeps its summarised feed.
+    company_view = (view == "machine" and not user.is_internal and user.company_id is not None
+                    and user.has(security.VIEW_MACHINE_DASHBOARD))
+    customer_view = not company_view and (not user.has(VIEW_MAIN_DASHBOARD) or view == "customer")
+    allowed_devices = None
     if customer_view:
         if not user.has(VIEW_CUSTOMER_DASHBOARD):
             await websocket.close(code=1008)
@@ -535,6 +607,10 @@ async def websocket_endpoint(websocket: WebSocket):
             resolve_customer_device, user, websocket.query_params.get("device_id")
         )
         meta = {"user": user.username, "customer_device": customer_device}
+    elif company_view:
+        customer_device = None
+        allowed_devices = frozenset(await asyncio.to_thread(user.allowed_device_ids))
+        meta = {"user": user.username, "company_id": user.company_id, "machine_devices": allowed_devices}
     else:
         customer_device = None
         meta = {"user": user.username, "internal": True}
@@ -549,7 +625,10 @@ async def websocket_endpoint(websocket: WebSocket):
         else:
             sessions_data = {}
             live_runtime = {}
-            active_sessions = active_sessions_snapshot()
+            active_sessions = {
+                did: sid for did, sid in active_sessions_snapshot().items()
+                if allowed_devices is None or did in allowed_devices
+            }
             active_items = list(active_sessions.items())
             # SQLite lookups run in the default executor (as other blocking routes
             # do); each call opens its own connection inside the worker thread.
@@ -570,6 +649,8 @@ async def websocket_endpoint(websocket: WebSocket):
             all_known_devices = set(
                 list(active_sessions.keys()) + list(state.parameters.keys()) + list(state.rmc_states.keys())
             )
+            if allowed_devices is not None:
+                all_known_devices &= allowed_devices
             rmc_states = {did: state.get_rmc_state(did) for did in all_known_devices}
             rmc_files = {did: state.get_rmc_files(did) for did in all_known_devices}
 

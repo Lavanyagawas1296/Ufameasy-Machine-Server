@@ -644,3 +644,24 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
 .part-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
 .part-row:first-child { border-top: 0; }
 .part-row-name { font-weight: 600; overflow-wrap: anywhere; }
+
+/* Machine picker in the top bar (shown only when the account has 2+ machines). */
+.machine-picker { display: inline-flex; align-items: center; gap: 6px; }
+.machine-select {
+  font: inherit;
+  color: inherit;
+  font-weight: 600;
+  padding: 2px 22px 2px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  cursor: pointer;
+  max-width: 14rem;
+  appearance: none;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath fill='none' stroke='%23fff' stroke-width='1.6' stroke-linecap='round' d='M1 1.5 6 6.5l5-5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+  background-size: 9px;
+}
+.machine-select:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.machine-select option { color: #111; }

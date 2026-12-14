@@ -253,7 +253,7 @@ class CustomerApiTests(unittest.TestCase):
         data = response.json()
         self.assertEqual(data["loaded_file"], "reported.gcode")
         self.assertEqual(data["device_id"], "customer-test-device")
-        self.assertEqual(data["machine_hours_scope"], "server")
+        self.assertEqual(data["machine_hours_scope"], "device")
         self.assertNotIn("by_file", data["jobs"])
 
     def test_company_without_machines_returns_503(self):

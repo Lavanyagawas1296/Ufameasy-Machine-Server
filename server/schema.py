@@ -59,9 +59,40 @@ devices = Table(
     Column("name", Text),
     Column("last_seen", Text),
     Column("machine_ip", Text),
+    # provisioned (registered, never reported) | active | suspended
+    Column("status", Text),
+    Column("created_at", Text),
+    Column("first_seen", Text),
     # NULL = not yet assigned to a customer (visible to super admins only).
     Column("company_id", Integer, ForeignKey("companies.company_id"), nullable=True),
     Column("site_id", Integer, ForeignKey("sites.site_id"), nullable=True),
+)
+
+# A machine belongs to one company (devices.company_id) and may also be shown to
+# others, e.g. our own test machine. A share gives the same access as ownership.
+device_shares = Table(
+    "device_shares",
+    metadata,
+    Column("device_id", Text, ForeignKey("devices.device_id"), primary_key=True),
+    Column("company_id", Integer, ForeignKey("companies.company_id"), primary_key=True),
+    Column("created_at", Text, nullable=False),
+)
+
+# One credential per machine, used for both MQTT and the telemetry ingest API.
+# Several live rows per device allow rotation with an overlap window.
+device_credentials = Table(
+    "device_credentials",
+    metadata,
+    Column("credential_id", Integer, primary_key=True, autoincrement=True),
+    Column("device_id", Text, ForeignKey("devices.device_id"), nullable=False),
+    # argon2 hash; the password itself is never stored and cannot be read back.
+    Column("password_hash", Text, nullable=False),
+    Column("created_at", Text, nullable=False),
+    Column("created_by", Integer, ForeignKey("users.user_id"), nullable=True),
+    Column("expires_at", Text),
+    Column("revoked_at", Text),
+    Column("last_used_at", Text),
+    Index("idx_device_credentials_device", "device_id"),
 )
 
 # ---------------------------------------------------------------------------
@@ -266,11 +297,16 @@ rmc_server_files = Table(
     Column("file_id", Text, primary_key=True),
     Column("display_name", Text, nullable=False),
     Column("size", Integer, nullable=False),
-    Column("sha256", Text, nullable=False, unique=True),
+    Column("sha256", Text, nullable=False),
     Column("uploaded_by", Text, nullable=False),
     Column("uploaded_at", Text, nullable=False),
     Column("stored_name", Text, nullable=False),
+    # The uploader's company; NULL = uploaded by staff, visible to staff only.
+    Column("company_id", Integer, ForeignKey("companies.company_id"), nullable=True),
 )
+# The same file may exist once per company.
+Index("uq_rmc_server_files_sha_company", rmc_server_files.c.sha256,
+      text("COALESCE(company_id, 0)"), unique=True)
 
 gcode_files = Table(
     "gcode_files",
@@ -283,8 +319,19 @@ gcode_files = Table(
     Column("device_id", Text),
 )
 
+# Further machines that used a file gcode_files already holds for another one.
+gcode_file_devices = Table(
+    "gcode_file_devices",
+    metadata,
+    Column("sha256", Text, primary_key=True),
+    Column("device_id", Text, primary_key=True),
+    Column("file_name", Text, nullable=False),
+    Column("last_seen", Text, nullable=False),
+)
+
 # ---------------------------------------------------------------------------
-# Machine telemetry (UFAMeasy events, pushed by tools/forwarder.py).
+# Machine telemetry (UFAMeasy events, pushed by the machines' cloud forwarder
+# and by UFAMeasy's in-app cloud sync; both live in the UFAMeasy repo).
 # Kept for TELEMETRY_RETENTION_DAYS (default 180, 0 = forever): db.purge_old_telemetry.
 # ---------------------------------------------------------------------------
 

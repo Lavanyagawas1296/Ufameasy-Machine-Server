@@ -76,6 +76,8 @@ class SessionGcodeParamsTests(unittest.TestCase):
         for p in self.patches:
             p.start()
         create_user("boss", "super_admin")
+        mqtt_client._device_checks.clear()
+        db.register_device("ded_1", "ded_1")  # the server ignores unregistered machines
 
     def tearDown(self):
         for p in self.patches:

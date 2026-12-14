@@ -25,6 +25,9 @@ class RbacTests(unittest.TestCase):
         from server import main
 
         self.main = main
+        # Login lockout counters live in module state: clear them so one test's
+        # failed attempts cannot lock an account for the next test.
+        main._unlock_failures.clear()
         self.env = patch.dict(os.environ, {"UFAM_JWT_SECRET": "rbac-test-secret"})
         self.env.start()
         create_user("boss", "super_admin")
@@ -59,20 +62,64 @@ class RbacTests(unittest.TestCase):
 
     def test_root_serves_dashboard_for_role(self):
         self.assertEqual(self.client().get("/", follow_redirects=False).headers["location"], "/login")
-        self.assertIn("logoutBtn", self.client("op").get("/").text)                # main dashboard
-        self.assertIn("customer-assets/app.js", self.client("pgp_view").get("/").text)  # customer dashboard
+        self.assertIn("logoutBtn", self.client("op").get("/").text)                # machine dashboard
+        # Viewers get the read-only customer dashboard. A customer admin gets
+        # the full machine dashboard so the Remote Machine Control panel is
+        # available.
+        page = self.client("pgp_view").get("/").text
+        self.assertIn("customer-assets/app.js", page)
+        self.assertNotIn('id="adminLink"', page)
+        admin_page = self.client("pgp_admin").get("/").text
+        self.assertIn('id="rmcJobCard"', admin_page)
+        self.assertIn('id="adminLink"', self.client("pgp_view").get("/?view=machine").text)
+        # Other companies share the main dashboard and never get PGP's.
+        for url in ("/", "/?view=customer"):
+            self.assertIn('id="adminLink"', self.client("acme_view").get(url).text, url)
+        # Staff can open the customer dashboard too.
+        self.assertIn("customer-assets/app.js", self.client("pgp_view").get("/?view=customer").text)
         self.assertIn("customer-assets/app.js", self.client("op").get("/?view=customer").text)
         # Same URL, different page per user: must never come from the browser cache.
         page = self.client("pgp_view").get("/")
         self.assertEqual(page.headers["cache-control"], "no-store")
         self.assertNotIn("etag", page.headers)
 
-    def test_customers_cannot_use_main_dashboard_api(self):
+    def test_customers_see_only_their_own_machines_on_the_dashboard_api(self):
         customer = self.client("pgp_view")
-        for path in ("/devices", "/sessions", "/logs/view", "/state"):
-            self.assertEqual(customer.get(path).status_code, 403, path)
+        devices = customer.get("/devices")
+        self.assertEqual(devices.status_code, 200)
+        self.assertEqual([d["device_id"] for d in devices.json()], ["pgp_machine"])
+        # Own machine: allowed. Another company's: 404, never 403, so that
+        # probing ids cannot reveal which machines exist.
+        self.assertEqual(customer.get("/state?device_id=pgp_machine").status_code, 200)
+        self.assertEqual(customer.get("/state?device_id=acme_machine").status_code, 404)
+        self.assertEqual(customer.get("/api/devices/acme_machine/overview").status_code, 404)
+        self.assertEqual(customer.get("/snapshots?device_id=acme_machine").status_code, 404)
+        self.assertEqual(customer.get("/parameter/laser?device_id=acme_machine").status_code, 404)
+        # Sessions are filtered to the company's machines.
+        self.assertEqual(customer.get("/sessions").status_code, 200)
+        self.assertEqual(customer.get("/sessions?device_id=acme_machine").status_code, 404)
         self.assertEqual(self.client("op").get("/devices").status_code, 200)
         self.assertEqual(self.client().get("/devices").status_code, 401)
+
+    def test_customer_viewers_cannot_control_a_machine_or_read_server_logs(self):
+        customer = self.client("pgp_view")
+        # Control is a separate permission: denied even for their own machine.
+        headers = {"X-Client-Id": "c1", "X-Operator-Name": "probe"}
+        self.assertEqual(
+            customer.post("/api/devices/pgp_machine/commands", json={}, headers=headers).status_code, 403)
+        self.assertEqual(customer.post("/api/devices/pgp_machine/lock", json={}, headers=headers).status_code, 403)
+        self.assertEqual(customer.delete("/api/devices/pgp_machine/lock", headers=headers).status_code, 403)
+        # Server-wide views stay internal.
+        for path in ("/logs/view?device_id=pgp_machine", "/logs/fetch?device_id=pgp_machine", "/api/rmc/files"):
+            self.assertEqual(customer.get(path).status_code, 403, path)
+
+    def test_customer_admin_can_read_and_download_logs(self):
+        admin = self.client("pgp_admin")
+        # A test install has no telemetry file, so the authorized result can
+        # be 200 or a meaningful 404, but must never be a role denial.
+        for path in ("/logs/view", "/logs/fetch"):
+            self.assertNotEqual(admin.get(f"{path}?device_id=pgp_machine").status_code, 403, path)
+            self.assertEqual(admin.get(f"{path}?device_id=acme_machine").status_code, 404, path)
 
     def test_customer_only_sees_own_company_machine(self):
         pgp = self.client("pgp_view")
@@ -80,9 +127,8 @@ class RbacTests(unittest.TestCase):
         self.assertEqual(pgp.get("/api/customer/overview?device_id=acme_machine").status_code, 404)
         acme = self.client("acme_view")
         self.assertEqual(acme.get("/api/customer/overview").json()["device_id"], "acme_machine")
-        # Staff may look at any machine through the customer view.
-        self.assertEqual(self.client("op").get("/api/customer/overview?device_id=acme_machine").json()["device_id"],
-                         "acme_machine")
+        # The PGP dashboard shows PGP machines only, to staff as well.
+        self.assertEqual(self.client("op").get("/api/customer/overview?device_id=acme_machine").status_code, 404)
 
     def test_logout_and_deactivation_end_sessions(self):
         client = self.client("pgp_view")
@@ -102,8 +148,21 @@ class RbacTests(unittest.TestCase):
         self.assertEqual(TestClient(self.main.app).post(
             "/login", json={"username": "op", "password": PASSWORD}).status_code, 401)
 
-    def test_machine_control_requires_internal_role(self):
-        self.assertEqual(self.client("pgp_admin").post("/unlock-control", json={"password": "x"}).status_code, 403)
+    def test_machine_control_is_available_to_customer_admins(self):
+        # Customer admins control only their own company's machines. Viewers
+        # stay read-only.
+        with patch.dict(os.environ, {"UFAM_CONTROL_PASS": "control-pass-1"}):
+            self.assertEqual(
+                self.client("pgp_admin").post("/unlock-control", json={"password": "control-pass-1"}).status_code,
+                200)
+        headers = {"X-Client-Id": "c1", "X-Operator-Name": "pgp_admin"}
+        admin = self.client("pgp_admin")
+        self.assertNotEqual(
+            admin.post("/api/devices/pgp_machine/commands", json={"action": "stop"}, headers=headers).status_code,
+            403)
+        self.assertEqual(
+            admin.post("/api/devices/acme_machine/commands", json={"action": "stop"}, headers=headers).status_code,
+            404)
         with patch.dict(os.environ, {"UFAM_CONTROL_PASS": "control-pass-1"}):
             self.assertEqual(self.client("op").post("/unlock-control", json={"password": "control-pass-1"}).status_code,
                              200)
@@ -150,3 +209,308 @@ class RbacTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MachineRegistrationTests(RbacTests):
+    """Super admin registers a machine; customers see their company's machines."""
+
+    def test_super_admin_registers_machine_and_it_starts_empty(self):
+        client = self.client("boss")
+        company_id = next(c["company_id"] for c in db.list_companies() if c["name"] == "Acme")
+        created = client.post("/api/admin/devices", json={
+            "device_id": "acme_line2", "company_id": company_id,
+            "site": "Main Site", "name": "Acme Line 2",
+        })
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json()["status"], "provisioned")
+        # Listed straight away, with no telemetry: "registered but never connected".
+        row = next(d for d in client.get("/api/admin/devices").json() if d["device_id"] == "acme_line2")
+        self.assertEqual(row["company_id"], company_id)
+        self.assertIsNone(row["last_seen"])
+
+    def test_duplicate_and_malformed_device_ids_are_rejected(self):
+        client = self.client("boss")
+        company_id = next(c["company_id"] for c in db.list_companies() if c["name"] == "Acme")
+        base = {"company_id": company_id, "site": "Main Site"}
+        self.assertEqual(client.post("/api/admin/devices", json={"device_id": "dupe_m1", **base}).status_code, 201)
+        self.assertEqual(client.post("/api/admin/devices", json={"device_id": "dupe_m1", **base}).status_code, 409)
+        # A device id is an MQTT username and topic segment: no spaces or wildcards.
+        for bad in ("bad id", "bad/id", "bad#id", "x"):
+            self.assertEqual(
+                client.post("/api/admin/devices", json={"device_id": bad, **base}).status_code, 422, bad)
+        self.assertEqual(
+            client.post("/api/admin/devices", json={"device_id": "ghost_m1", "company_id": 9999}).status_code, 404)
+
+    def test_only_super_admins_may_register_machines(self):
+        company_id = next(c["company_id"] for c in db.list_companies() if c["name"] == "Acme")
+        body = {"device_id": "sneaky_m1", "company_id": company_id}
+        for username in ("pgp_admin", "pgp_view"):
+            self.assertEqual(self.client(username).post("/api/admin/devices", json=body).status_code, 403, username)
+        self.assertFalse(db.device_exists("sneaky_m1"))
+
+    def test_admin_page_is_staff_only(self):
+        self.assertEqual(self.client("boss").get("/admin", follow_redirects=False).status_code, 200)
+        # A customer who guesses the URL is sent to their own dashboard, not an error.
+        customer = self.client("pgp_view").get("/admin", follow_redirects=False)
+        self.assertEqual(customer.status_code, 303)
+        self.assertEqual(customer.headers["location"], "/")
+        self.assertEqual(TestClient(self.main.app).get("/admin", follow_redirects=False).status_code, 303)
+
+    def test_customer_machine_picker_lists_own_company_only(self):
+        client = self.client("pgp_view")
+        body = client.get("/api/customer/machines").json()
+        self.assertEqual([m["device_id"] for m in body["machines"]], ["pgp_machine"])
+        self.assertEqual(body["selected"], "pgp_machine")
+        # Another company's machine is never offered, nor reachable by guessing.
+        self.assertNotIn("acme_machine", [m["device_id"] for m in body["machines"]])
+        self.assertEqual(client.get("/api/customer/overview?device_id=acme_machine").status_code, 404)
+
+    def test_customer_with_two_machines_can_switch_between_them(self):
+        company_id = next(c["company_id"] for c in db.list_companies() if c["name"] == "PGP Glass")
+        site_id = db.ensure_site(company_id, "Main Site")
+        db.assign_device("pgp_machine_2", company_id, site_id, "PGP Line 2")
+        client = self.client("pgp_view")
+        body = client.get("/api/customer/machines").json()
+        self.assertEqual(
+            sorted(m["device_id"] for m in body["machines"]), ["pgp_machine", "pgp_machine_2"])
+        # The newly registered one has never reported.
+        second = next(m for m in body["machines"] if m["device_id"] == "pgp_machine_2")
+        self.assertEqual(second["status"], "provisioned")
+        self.assertEqual(second["name"], "PGP Line 2")
+        self.assertEqual(client.get("/api/customer/overview?device_id=pgp_machine_2").status_code, 200)
+
+    def test_staff_picker_lists_dashboard_company_only(self):
+        machines = self.client("op").get("/api/customer/machines").json()["machines"]
+        ids = [m["device_id"] for m in machines]
+        self.assertEqual(ids, ["pgp_machine"])
+
+
+class AdminLandingTests(RbacTests):
+    """Administrators land in the console; everyone else on the dashboard."""
+
+    def test_an_admin_reaches_every_view(self):
+        boss = self.client("boss")
+        # The console, the machine dashboard and the usage report are all open,
+        # and each page links to the others.
+        self.assertIn("logoutBtn", boss.get("/").text)
+        self.assertIn("logoutBtn", boss.get("/?view=machine").text)
+        self.assertIn("customer-assets/app.js", boss.get("/?view=customer").text)
+        console = boss.get("/admin")
+        self.assertEqual(console.status_code, 200)
+        self.assertIn("/?view=machine", console.text)
+        # An administrator keeps machine control and the server-wide logs.
+        # (No telemetry in a test install: 404 means "nothing yet", not "not allowed".)
+        self.assertIn(boss.get("/logs/view?device_id=pgp_machine").status_code, (200, 404))
+        self.assertEqual(boss.get("/api/rmc/files").status_code, 200)
+        self.assertIn("manage_users", boss.get("/api/me").json()["permissions"])
+        # A viewer gets none of it. (The page is the same HTML for everyone;
+        # the Administration link is revealed from /api/me permissions.)
+        viewer = self.client("pgp_view")
+        self.assertEqual(viewer.get("/logs/view?device_id=pgp_machine").status_code, 403)
+        self.assertEqual(viewer.get("/api/rmc/files").status_code, 403)
+        permissions = viewer.get("/api/me").json()["permissions"]
+        self.assertNotIn("manage_users", permissions)
+        self.assertNotIn("control_machine", permissions)
+
+        # A customer admin keeps the full RMC panel and API access, while
+        # remaining tenant-scoped for individual machines.
+        customer_admin = self.client("pgp_admin")
+        self.assertEqual(customer_admin.get("/api/rmc/files").status_code, 200)
+        self.assertIn("control_machine", customer_admin.get("/api/me").json()["permissions"])
+
+    def test_login_sends_administrators_to_the_console(self):
+        client = TestClient(self.main.app)
+        boss = client.post("/login", json={"username": "boss", "password": PASSWORD})
+        self.assertEqual(boss.json()["redirect"], "/admin")
+        for username in ("op", "pgp_view", "pgp_admin"):
+            client = TestClient(self.main.app)
+            response = client.post("/login", json={"username": username, "password": PASSWORD})
+            self.assertEqual(response.json()["redirect"], "/", username)
+
+
+class LoginFeedbackTests(RbacTests):
+    """Sign-in must say what actually went wrong."""
+
+    def test_surrounding_whitespace_in_the_username_is_ignored(self):
+        client = TestClient(self.main.app)
+        response = client.post("/login", json={"username": "  boss  ", "password": PASSWORD})
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def test_lockout_is_reported_separately_from_a_wrong_password(self):
+        client = TestClient(self.main.app)
+        bad = {"username": "boss", "password": "definitely-not-the-password"}
+        for _ in range(5):
+            client.post("/login", json=bad)
+        # The sixth attempt is refused by the lockout, and even the correct
+        # password now fails: the message must not claim the password is wrong.
+        locked = client.post("/login", json={"username": "boss", "password": PASSWORD})
+        self.assertEqual(locked.status_code, 429)
+        self.assertNotIn("Invalid username or password", locked.json()["detail"])
+        self.assertIn("Retry-After", locked.headers)
+
+
+class DeviceCredentialTests(RbacTests):
+    """A machine proves who it is; the server never takes its word for it."""
+
+    def _register(self, device_id="cred_m1", company="Acme"):
+        client = self.client("boss")
+        company_id = next(c["company_id"] for c in db.list_companies() if c["name"] == company)
+        created = client.post("/api/admin/devices", json={
+            "device_id": device_id, "company_id": company_id, "site": "Main Site"})
+        self.assertEqual(created.status_code, 201, created.text)
+        return client, created.json()
+
+    def test_registering_a_machine_returns_a_password_once_and_stores_only_a_hash(self):
+        client, created = self._register()
+        password = created["password"]
+        self.assertGreaterEqual(len(password), 32)
+        stored = db.live_device_credentials("cred_m1")
+        self.assertEqual(len(stored), 1)
+        self.assertNotIn(password, stored[0]["password_hash"])
+        # The API never hands the hash back.
+        listed = client.get("/api/admin/devices/cred_m1/credentials").json()
+        self.assertNotIn("password_hash", listed[0])
+
+    def test_ingest_takes_the_device_id_from_the_credential_not_the_request(self):
+        _, created = self._register("cred_m1")
+        self._register("cred_m2")
+        client = TestClient(self.main.app)
+        event = {"event_id": "e-1", "timestamp": "2026-12-12T10:00:00Z", "event_type": "test"}
+        # The telemetry store is UFAMeasy's own file and is not present here, so
+        # capture what the endpoint decided to write instead.
+        with patch.object(db, "insert_telemetry_events", return_value=(1, 1)) as insert:
+            response = client.post(
+                "/api/ingest/events",
+                json={"events": [event]},
+                headers={
+                    "Authorization": f"Bearer cred_m1:{created['password']}",
+                    # cred_m1 claiming to be cred_m2: must be ignored entirely.
+                    "X-Device-Id": "cred_m2",
+                },
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        insert.assert_called_once()
+        self.assertEqual(insert.call_args.args[1], "cred_m1")
+
+    def test_wrong_revoked_and_suspended_credentials_are_refused(self):
+        client, created = self._register()
+        password = created["password"]
+        events = {"events": []}
+        api = TestClient(self.main.app)
+
+        def post(token):
+            return api.post("/api/ingest/events", json=events,
+                            headers={"Authorization": f"Bearer {token}"})
+
+        self.assertEqual(post(f"cred_m1:{password}").status_code, 200)
+        self.assertEqual(post(f"cred_m1:not-the-password").status_code, 401)
+        self.assertEqual(post(f"ghost_machine:{password}").status_code, 401)
+        self.assertEqual(post("cred_m1:").status_code, 401)
+        # Suspending the machine stops a valid password working.
+        client.patch("/api/admin/devices/cred_m1/status", json={"status": "suspended"})
+        self.assertEqual(post(f"cred_m1:{password}").status_code, 401)
+        client.patch("/api/admin/devices/cred_m1/status", json={"status": "active"})
+        self.assertEqual(post(f"cred_m1:{password}").status_code, 200)
+        # Revoking the credential stops it for good.
+        credential_id = db.live_device_credentials("cred_m1")[0]["credential_id"]
+        self.assertEqual(
+            client.delete(f"/api/admin/devices/cred_m1/credentials/{credential_id}").status_code, 200)
+        self.assertEqual(post(f"cred_m1:{password}").status_code, 401)
+
+    def test_rotation_keeps_the_old_password_working_until_it_is_revoked(self):
+        client, created = self._register()
+        first = created["password"]
+        second = client.post("/api/admin/devices/cred_m1/credentials").json()["password"]
+        self.assertNotEqual(first, second)
+        api = TestClient(self.main.app)
+
+        def post(password):
+            return api.post("/api/ingest/events", json={"events": []},
+                            headers={"Authorization": f"Bearer cred_m1:{password}"})
+
+        # Overlap window: both work, so a machine can be moved over with no gap.
+        self.assertEqual(post(first).status_code, 200)
+        self.assertEqual(post(second).status_code, 200)
+        old_id = min(c["credential_id"] for c in db.live_device_credentials("cred_m1"))
+        client.delete(f"/api/admin/devices/cred_m1/credentials/{old_id}")
+        self.assertEqual(post(first).status_code, 401)
+        self.assertEqual(post(second).status_code, 200)
+
+    def test_first_report_turns_a_provisioned_machine_active(self):
+        _, created = self._register()
+        self.assertEqual(db.device_status("cred_m1"), "provisioned")
+        TestClient(self.main.app).post(
+            "/api/ingest/events", json={"events": []},
+            headers={"Authorization": f"Bearer cred_m1:{created['password']}"})
+        self.assertEqual(db.device_status("cred_m1"), "active")
+
+    def test_the_shared_key_is_refused_unless_it_is_explicitly_enabled(self):
+        api = TestClient(self.main.app)
+        with patch.dict(os.environ, {"UFAM_INGEST_KEY": "fleet-wide-key"}, clear=False):
+            os.environ.pop("UFAM_ALLOW_LEGACY_INGEST_KEY", None)
+            refused = api.post("/api/ingest/events", json={"events": []},
+                               headers={"X-API-Key": "fleet-wide-key"})
+            self.assertEqual(refused.status_code, 401)
+            self.assertIn("Bearer", refused.json()["detail"])
+            with patch.dict(os.environ, {"UFAM_ALLOW_LEGACY_INGEST_KEY": "1"}, clear=False):
+                allowed = api.post("/api/ingest/events", json={"events": []},
+                                   headers={"X-API-Key": "fleet-wide-key"})
+                self.assertEqual(allowed.status_code, 200)
+
+    def test_only_super_admins_mint_or_revoke_machine_passwords(self):
+        self._register()
+        for username in ("pgp_admin", "pgp_view"):
+            client = self.client(username)
+            self.assertEqual(client.post("/api/admin/devices/cred_m1/credentials").status_code, 403)
+            self.assertEqual(client.get("/api/admin/devices/cred_m1/credentials").status_code, 403)
+            self.assertEqual(
+                client.patch("/api/admin/devices/cred_m1/status", json={"status": "suspended"}).status_code, 403)
+
+
+class MachineAdminTests(RbacTests):
+    """Rotate, disable, rename and move a machine from the admin page."""
+
+    def _register(self, device_id="adm_m1"):
+        client = self.client("boss")
+        ids = {c["name"]: c["company_id"] for c in db.list_companies()}
+        response = client.post("/api/admin/devices", json={"device_id": device_id, "company_id": ids["Acme"]})
+        self.assertEqual(response.status_code, 201, response.text)
+        return client, ids, response.json()
+
+    def test_capitals_and_dots_are_refused_in_a_new_device_id(self):
+        client = self.client("boss")
+        for bad in ("Machine1", "m.one", "_m1", "ab"):
+            response = client.post("/api/admin/devices", json={"device_id": bad, "company_id": 1})
+            self.assertEqual(response.status_code, 422, bad)
+
+    def test_rotate_stops_the_old_password(self):
+        client, _, created = self._register()
+        fresh = client.post("/api/admin/devices/adm_m1/credentials/rotate").json()["password"]
+        self.assertIsNone(security.authenticate_device("adm_m1", created["password"]))
+        self.assertEqual(security.authenticate_device("adm_m1", fresh), "adm_m1")
+        self.assertNotIn(fresh, str(db.list_audit()))
+
+    def test_disable_enable_and_rename(self):
+        client, _, created = self._register()
+        off = client.patch("/api/admin/devices/adm_m1", json={"enabled": False})
+        self.assertEqual(off.status_code, 200, off.text)
+        self.assertIsNone(security.authenticate_device("adm_m1", created["password"]))
+        client.patch("/api/admin/devices/adm_m1", json={"enabled": True, "name": "Line 9"})
+        self.assertEqual(db.device_status("adm_m1"), "provisioned")  # never connected
+        row = next(d for d in client.get("/api/admin/devices").json() if d["device_id"] == "adm_m1")
+        self.assertEqual((row["name"], row["site_name"]), ("Line 9", "Main Site"))
+
+    def test_moving_a_machine_changes_who_sees_it(self):
+        client, ids, _ = self._register()
+        moved = client.put("/api/admin/devices/adm_m1/assignment", json={"company_id": ids["PGP Glass"]})
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertIn("adm_m1", db.company_device_ids(ids["PGP Glass"]))
+        self.assertNotIn("adm_m1", db.company_device_ids(ids["Acme"]))
+        ghost = client.put("/api/admin/devices/ghost_m1/assignment", json={"company_id": ids["Acme"]})
+        self.assertEqual(ghost.status_code, 404)
+
+    def test_customers_cannot_use_the_new_endpoints(self):
+        self._register()
+        client = self.client("pgp_admin")
+        self.assertEqual(client.post("/api/admin/devices/adm_m1/credentials/rotate").status_code, 403)
+        self.assertEqual(client.patch("/api/admin/devices/adm_m1", json={"enabled": False}).status_code, 403)

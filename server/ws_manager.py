@@ -64,6 +64,10 @@ class ConnectionManager:
         """Machines that at least one customer connection is watching."""
         return {m["customer_device"] for m in list(self.meta.values()) if m.get("customer_device")}
 
+    def company_connections(self) -> list[tuple[WebSocket, dict]]:
+        """Customer connections on the live machine dashboard."""
+        return [(ws, m) for ws, m in list(self.meta.items()) if "machine_devices" in m]
+
     async def broadcast(self, data: dict, predicate=None):
         """Queue *data* for every connection (or those whose meta matches *predicate*)."""
         message = json.dumps(data)

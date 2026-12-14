@@ -71,6 +71,8 @@ def ingest_gcode_file(
             conn.commit()
         finally:
             conn.close()
+        if device_id:
+            db.link_gcode_to_device(sha256, device_id, Path(file_name).name)
         return sha256
     finally:
         temp_path.unlink(missing_ok=True)

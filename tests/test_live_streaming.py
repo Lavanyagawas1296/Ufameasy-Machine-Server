@@ -60,6 +60,10 @@ class MqttAndStateTests(unittest.TestCase):
             mqtt_client._active_sessions.clear()
         with mqtt_client._runtime_persist_lock:
             mqtt_client._last_runtime_persisted.clear()
+        for name, value in (("_accepts_device", True), ("session_device_id", None)):
+            patcher = patch.object(mqtt_client, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_late_end_does_not_remove_the_newer_session(self):
         mqtt_client._set_active_session("machine-a", "new-session")

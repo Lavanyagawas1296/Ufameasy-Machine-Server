@@ -35,6 +35,8 @@ RATE_LIMIT_PER_MIN = 240
 # One customer = one server install with a clean DB.
 # The device must be configured locally; it is never accepted from a request.
 CUSTOMER_DEVICE_ID = os.getenv("UFAM_CUSTOMER_DEVICE_ID", "").strip() or None
+# The one company with its own dashboard (customer_ui). Everyone else uses ui/.
+DASHBOARD_COMPANY = os.getenv("UFAM_DASHBOARD_COMPANY", "PGP Glass").strip()
 TELEMETRY_TZ = os.getenv("TELEMETRY_TZ", "Asia/Kolkata").strip() or "Asia/Kolkata"
 _telemetry_db_env = os.getenv("UFAM_TELEMETRY_DB", "").strip()
 TELEMETRY_DB_PATH = (

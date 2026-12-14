@@ -115,10 +115,13 @@ def verify_download_token(
     return True, tok_device_id
 
 
-async def save_uploaded_file(file: UploadFile, uploader: str) -> dict:
+async def save_uploaded_file(file: UploadFile, uploader: str, company_id: int | None = None) -> dict:
     """
     Stream upload to a temp file, enforce size limit and extensions, verify free
     space, compute SHA-256, reject duplicates, and atomically move to registry storage.
+
+    The file belongs to *company_id* (None: uploaded by staff); duplicates are
+    only looked for within that company.
     """
     require_transfer_ready()
     original_name = file.filename or ""
@@ -185,7 +188,7 @@ async def save_uploaded_file(file: UploadFile, uploader: str) -> dict:
 
         sha256 = hasher.hexdigest()
 
-        existing = db.get_rmc_server_file_by_sha256(sha256)
+        existing = db.get_rmc_server_file_by_sha256(sha256, company_id)
         if existing:
             raise HTTPException(
                 status_code=409,
@@ -212,10 +215,11 @@ async def save_uploaded_file(file: UploadFile, uploader: str) -> dict:
                 uploaded_by=uploader,
                 uploaded_at=uploaded_at,
                 stored_name=stored_name,
+                company_id=company_id,
             )
         except db.IntegrityError:
             target_path.unlink(missing_ok=True)
-            existing = db.get_rmc_server_file_by_sha256(sha256)
+            existing = db.get_rmc_server_file_by_sha256(sha256, company_id)
             existing_id = existing["file_id"] if existing else file_id
             raise HTTPException(
                 status_code=409,

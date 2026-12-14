@@ -2492,6 +2492,9 @@
         max-width: 130px;
       }
     }
+    /* Parameters are shown per completed job from History, not as a live tab. */
+    .side-nav button[data-view="params"],
+    .mobile-bottom-nav button[data-view="params"] { display: none !important; }
   </style>
 </head>
 <body>
@@ -2572,6 +2575,7 @@
 
         <div class="topbar-time" id="topbarClock">-- : -- : --</div>
         <div class="user-chip"><div class="user-avatar" id="userAvatar" title="">?</div><div class="user-chip-text"><strong id="userName">—</strong><span id="userRole"></span></div></div>
+        <a id="adminLink" href="/admin" class="action-btn" style="padding:5px 10px;text-decoration:none;display:none;">Administration</a>
         <button id="logoutBtn" type="button" class="action-btn" style="padding:5px 10px;">Log out</button>
       </div>
     </header>
@@ -3737,6 +3741,26 @@
       const un = document.getElementById('userName'); if (un) un.textContent = name;
       const ur = document.getElementById('userRole'); if (ur) ur.textContent = ROLE_LABELS[currentUser.role] || currentUser.role || '';
       if (name) rmcOperatorName = name.slice(0, 40);
+      const perms = currentUser.permissions || [];
+      // Administrators move between the console and the machine dashboard.
+      const adminLink = document.getElementById('adminLink');
+      if (adminLink && perms.includes('manage_users')) adminLink.style.display = '';
+      // Customers get the same dashboard, without anything that drives the
+      // machine. The server refuses those calls for them regardless; this just
+      // keeps the page honest about what they can do.
+      if (!perms.includes('control_machine')) {
+        document.body.classList.add('no-machine-control');
+        for (const view of ['controlPanel', 'machineAccess']) {
+          for (const btn of document.querySelectorAll(`button[data-view="${view}"]`)) {
+            btn.style.display = 'none';
+          }
+        }
+        // Land on the dashboard if a hidden page was restored from last time.
+        const active = document.querySelector('.view-page.active');
+        if (active && ['view-controlPanel', 'view-machineAccess'].includes(active.id)) {
+          switchTab('overview');
+        }
+      }
     } catch (_) { /* header keeps placeholders */ }
   }
   loadCurrentUser();
@@ -4544,60 +4568,89 @@
   document.getElementById("cameraFullscreenBtn")?.addEventListener("click", toggleCameraFullscreen);
   document.getElementById("camOverlayFsBtn")?.addEventListener("click", toggleCameraFullscreen);
 
-  // Camera: MediaMTX WebRTC (HLS when the dashboard is opened over https).
-  function showCameraUnavailable(message) {
-    cameraCollapsed.style.display = "none";
-    cameraExpanded.style.display = "block";
+  // Camera: MediaMTX WebRTC for staff on the private network, HLS relayed by the
+  // server for customers and over https. The server is asked every few seconds
+  // whether the machine is really sending video, so "LIVE" is never a guess and
+  // the player comes back by itself after a break.
+  const CAMERA_POLL_MS = 4000;
+  let cameraPollTimer = null;
+  let cameraPlayerUrl = "";
+
+  function showCameraMessage(title, detail) {
     cameraWebRtc.style.display = "none";
+    if (cameraPlayerUrl) {
+      cameraWebRtc.src = "about:blank";
+      cameraPlayerUrl = "";
+    }
+    cameraLiveBadge.style.display = "none";
+    cameraPlaceholder.textContent = "";
+    const box = document.createElement("div");
+    box.style.textAlign = "center";
+    const head = document.createElement("div");
+    head.style.cssText = "font-size:15px;font-weight:600;color:var(--text);";
+    head.textContent = title;
+    const sub = document.createElement("div");
+    sub.style.marginTop = "6px";
+    sub.textContent = detail || "";
+    box.append(head, sub);
+    cameraPlaceholder.appendChild(box);
     cameraPlaceholder.style.display = "grid";
-    cameraPlaceholder.innerHTML = `<div style="font-size:15px;font-weight:600;color:var(--text);">${message}</div>`;
-    cameraStopBtn.style.display = "inline-flex";
-    cameraStatus.textContent = "Offline";
-    showToast(message, true);
   }
 
   async function startCamera() {
-    const currentDev = deviceSelect.value;
-    if (!currentDev) { showToast("Select a device first", true); return; }
-    if (!(await startWebRtcCamera(currentDev))) {
-      showCameraUnavailable("Live video is not available for this device");
-    }
-  }
-
-  async function startWebRtcCamera(deviceId) {
-    if (!deviceId) return false;
-    let stream;
-    try {
-      const response = await fetch(`/api/media/devices/${encodeURIComponent(deviceId)}/playback`, { cache: "no-store" });
-      if (!response.ok) return false;
-      stream = await response.json();
-    } catch (_) {
-      return false;
-    }
-    if (!stream.enabled || stream.provider !== "webrtc" || !stream.webrtc_url) return false;
-    // MediaMTX itself is unreachable: report it instead of a blank player.
-    const h = stream.health || {};
-    if (h.online === false && /unavailable/i.test(h.detail || "")) return false;
-
+    const deviceId = deviceSelect.value;
+    if (!deviceId) { showToast("Select a device first", true); return; }
+    stopCamera();
     activeCameraDevice = deviceId;
     cameraCollapsed.style.display = "none";
     cameraExpanded.style.display = "block";
-    cameraPlaceholder.style.display = "grid";
-    cameraPlaceholder.textContent = "Connecting to secure WebRTC stream...";
-    cameraWebRtc.style.display = "block";
-    cameraLiveBadge.style.display = "inline-flex";
     cameraStopBtn.style.display = "inline-flex";
     const fsBtn = document.getElementById("cameraFullscreenBtn");
     if (fsBtn) fsBtn.style.display = "inline-flex";
-    cameraStatus.textContent = "Connecting (WebRTC)";
-    cameraWebRtc.onload = () => {
-      cameraPlaceholder.style.display = "none";
-      cameraStatus.textContent = `Connected (WebRTC) • ${deviceId}`;
-    };
-    // MediaMTX's WebRTC page handles ICE reconnects. The health value is
-    // deliberately informational: a camera can begin publishing after load.
-    cameraWebRtc.src = `${stream.webrtc_url}?autoplay=true&muted=true&playsInline=true`;
-    return true;
+    showCameraMessage("Connecting to the camera...");
+    cameraStatus.textContent = "Connecting";
+    await updateCamera(deviceId);
+  }
+
+  async function updateCamera(deviceId) {
+    clearTimeout(cameraPollTimer);
+    let stream = null, httpStatus = 0;
+    try {
+      const response = await fetch(`/api/media/devices/${encodeURIComponent(deviceId)}/playback`, { cache: "no-store" });
+      httpStatus = response.status;
+      if (response.ok) stream = await response.json();
+    } catch (_) { /* server unreachable: handled below */ }
+    // Stopped, or another machine was selected, while waiting for the answer.
+    if (activeCameraDevice !== deviceId) return;
+    clearTimeout(cameraPollTimer);
+    cameraPollTimer = setTimeout(() => updateCamera(deviceId), CAMERA_POLL_MS);
+
+    if (!stream) {
+      cameraStatus.textContent = "Offline";
+      // A short network break must not interrupt a picture that still plays.
+      if (!httpStatus && cameraPlayerUrl) return;
+      showCameraMessage("Live video is not available", httpStatus === 404
+        ? "This machine has no camera stream." : "The server did not answer. Trying again...");
+      return;
+    }
+    const health = stream.health || {};
+    if (health.online === false) {
+      const gatewayDown = /unavailable/i.test(health.detail || "");
+      cameraStatus.textContent = gatewayDown ? "Video service offline" : "Camera offline";
+      showCameraMessage(gatewayDown ? "The video service is not running" : "The camera is not sending video",
+        gatewayDown ? "Trying again..." : "The picture appears here when the machine starts sending.");
+      return;
+    }
+    const kind = stream.transport === "hls" ? "HLS" : "WebRTC";
+    if (cameraPlayerUrl !== stream.webrtc_url) {
+      cameraPlayerUrl = stream.webrtc_url;
+      cameraWebRtc.onload = () => { if (cameraPlayerUrl) cameraPlaceholder.style.display = "none"; };
+      cameraWebRtc.style.display = "block";
+      cameraWebRtc.src = `${stream.webrtc_url}?autoplay=true&muted=true&playsInline=true`;
+    }
+    // online is null when the server cannot ask MediaMTX: show the player, claim nothing.
+    cameraLiveBadge.style.display = health.online ? "inline-flex" : "none";
+    cameraStatus.textContent = `${health.online ? "Live" : "Player open"} (${kind}) \u2022 ${deviceId}`;
   }
 
   function stopCamera() {
@@ -4610,7 +4663,9 @@
       document.exitFullscreen().catch(() => {});
     }
 
-    cameraWebRtc.src = "";
+    clearTimeout(cameraPollTimer);
+    cameraPlayerUrl = "";
+    cameraWebRtc.src = "about:blank";
     cameraWebRtc.style.display = "none";
     cameraExpanded.style.display = "none";
     cameraCollapsed.style.display = "flex";
@@ -4627,6 +4682,14 @@
 
   // LOGS: View, Filter, Refresh, Download CSV
   async function viewLogs() {
+    const deviceId = (deviceSelect?.value || '').trim();
+    if (!deviceId) {
+      logsStatus.textContent = "Select a machine to view its logs.";
+      logsEmptyState.textContent = logsStatus.textContent;
+      logsEmptyState.classList.add("visible");
+      logsTableWrap.style.display = "none";
+      return;
+    }
     logsStatus.textContent = "Loading logs...";
     logsTableHead.innerHTML = "";
     logsTableBody.innerHTML = "";
@@ -4634,7 +4697,7 @@
     logsEmptyState.classList.remove("visible");
 
     try {
-      const res = await fetch(`/logs/view?limit=1000`);
+      const res = await fetch(`/logs/view?device_id=${encodeURIComponent(deviceId)}&limit=1000`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Unable to load logs");
       renderLogs(data.logs || []);
@@ -4717,8 +4780,13 @@
   document.getElementById("maLogsBtn")?.addEventListener("click", viewLogs);
 
   document.getElementById("maDownloadBtn")?.addEventListener("click", () => {
+    const deviceId = (deviceSelect?.value || '').trim();
+    if (!deviceId) {
+      showToast("Select a machine before downloading logs.", true);
+      return;
+    }
     showToast("Downloading log CSV...");
-    window.location.href = `/logs/fetch`;
+    window.location.href = `/logs/fetch?device_id=${encodeURIComponent(deviceId)}`;
     logEvent("download_logs_csv", "server");
   });
 
@@ -6314,7 +6382,7 @@
     if (socket) {
       try { socket.close(); } catch(e) {}
     }
-    const wsUrl = new URL("/ws", window.location.href);
+    const wsUrl = new URL("/ws?view=machine", window.location.href);
     wsUrl.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     socket = new WebSocket(wsUrl.href);
 

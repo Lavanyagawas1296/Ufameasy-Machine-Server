@@ -184,7 +184,7 @@ def health(stream: MediaStream, timeout: float = 2.0) -> dict:
         return {"configured": True, "online": None, "detail": "Control API is not configured"}
     # ``paths/list`` is stable across MediaMTX versions and avoids treating
     # slashes in a stream path as HTTP route separators.
-    url = f"{stream.control_url}/v3/paths/list"
+    url = f"{stream.control_url}/v3/paths/list?itemsPerPage=1000"
     try:
         with urlopen(Request(url, headers={"User-Agent": "UFAMeasy-Server"}), timeout=timeout) as response:
             payload = json.loads(response.read().decode("utf-8"))

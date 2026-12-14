@@ -8,6 +8,10 @@
 
     python -m server.manage list-devices
 
+    python -m server.manage share-device --device device_001 --company "Unnati 5D"
+    python -m server.manage unshare-device --device device_001 --company "Unnati 5D"
+        Let a second company see a machine it does not own, and undo it.
+
     python -m server.manage create-user --username "Unnati 5d" --role super_admin
     python -m server.manage create-user --username pgp_viewer --role customer_viewer --company "PGP Glass"
         Roles: super_admin, operator, customer_admin, customer_viewer.
@@ -54,9 +58,33 @@ def _cmd_seed_tenant(args) -> int:
 
 
 def _cmd_list_devices(_args) -> int:
+    shares: dict[str, list[str]] = {}
+    for share in db.list_device_shares():
+        shares.setdefault(share["device_id"], []).append(share["company"])
     for row in db.list_devices():
+        shared = shares.get(row["device_id"])
         print(f"{row['device_id']:<20} company={row.get('company_id')} site={row.get('site_id')} "
-              f"last_seen={row.get('last_seen')}")
+              f"last_seen={row.get('last_seen')}" + (f" shared with: {', '.join(shared)}" if shared else ""))
+    return 0
+
+
+def _cmd_share_device(args, share: bool) -> int:
+    db.init_db()
+    company = next((c for c in db.list_companies()
+                    if c["name"].casefold() == args.company.strip().casefold()), None)
+    if company is None:
+        print(f"Unknown company: {args.company}")
+        return 1
+    if not db.device_exists(args.device):
+        print(f"Unknown device: {args.device}")
+        return 1
+    if share:
+        db.share_device(args.device, company["company_id"])
+        print(f"{args.device} is now also visible to {company['name']}")
+    elif db.unshare_device(args.device, company["company_id"]):
+        print(f"{args.device} is no longer shared with {company['name']}")
+    else:
+        print(f"{args.device} was not shared with {company['name']}")
     return 0
 
 
@@ -165,6 +193,11 @@ def main(argv: list[str] | None = None) -> int:
     seed.add_argument("--device", action="append", help="device id (repeatable)")
     seed.set_defaults(func=_cmd_seed_tenant)
     sub.add_parser("list-devices").set_defaults(func=_cmd_list_devices)
+    for name, share in (("share-device", True), ("unshare-device", False)):
+        cmd = sub.add_parser(name)
+        cmd.add_argument("--device", required=True)
+        cmd.add_argument("--company", required=True)
+        cmd.set_defaults(func=lambda a, share=share: _cmd_share_device(a, share))
     rename = sub.add_parser("set-device-name", help="friendly name shown in the device dropdown")
     rename.add_argument("--device", required=True)
     rename.add_argument("--name", required=True)

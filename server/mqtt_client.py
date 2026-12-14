@@ -21,9 +21,11 @@ from server.customer_config import MQTT_STATUS_FRESHNESS_S
 from server.db import (
     close_session,
     create_session,
+    device_status,
     insert_runtime_log,
     insert_slice_data,
-    register_device,
+    mark_device_reported,
+    session_device_id,
     set_device_ip,
     update_session_file_name,
     update_session_total_layers,
@@ -64,6 +66,48 @@ def _end_active_session(device_id, session_id):
             _active_sessions.pop(device_id, None)
     with _runtime_persist_lock:
         _last_runtime_persisted.pop(session_id, None)
+
+
+# Only machines registered by an administrator, and not disabled, are listened
+# to. The answer is cached briefly: position messages arrive many times a second.
+DEVICE_CHECK_TTL_S = 5.0
+REFUSED_LOG_EVERY_S = 600.0
+_device_checks: dict[str, tuple[float, bool]] = {}
+_refused_logged: dict[str, float] = {}
+
+
+def _accepts_device(device_id: str) -> bool:
+    now = time.monotonic()
+    cached = _device_checks.get(device_id)
+    if cached is not None and now - cached[0] < DEVICE_CHECK_TTL_S:
+        return cached[1]
+    try:
+        status = device_status(device_id)
+        accepted = status is not None and status != "suspended"
+    except Exception as exc:
+        # Database briefly unavailable: keep the last answer, refuse if none.
+        logger.warning("[MQTT] Could not check device %s: %s", device_id, exc)
+        return cached[1] if cached else False
+    if cached is None and len(_device_checks) >= 1000:
+        _device_checks.clear()  # ids come from the network; never grow without bound
+        _refused_logged.clear()
+    _device_checks[device_id] = (now, accepted)
+    if not accepted and now - _refused_logged.get(device_id, -REFUSED_LOG_EVERY_S) >= REFUSED_LOG_EVERY_S:
+        _refused_logged[device_id] = now
+        logger.warning("[MQTT] Ignoring messages from %s machine %r; %s on the admin page first",
+                       "disabled" if status else "unregistered", device_id, "enable it" if status else "add it")
+    return accepted
+
+
+def _owns_session(device_id: str, session_id) -> bool:
+    """A machine may only write to its own jobs (or to one not stored yet)."""
+    if session_id is None or _active_sessions.get(device_id) == session_id:
+        return True
+    owner = session_device_id(session_id)
+    if owner is None or owner == device_id:
+        return True
+    logger.warning("[MQTT] %s sent session %s, which belongs to %s; ignored", device_id, session_id, owner)
+    return False
 
 
 def active_sessions_snapshot() -> dict:
@@ -198,6 +242,11 @@ def _handle_message(msg):
     payload = msg.payload.decode()
 
     topic_parts = msg.topic.split("/")
+    if len(topic_parts) >= 3 and topic_parts[0] == "ufameasy" \
+            and msg.topic != "ufameasy/session/reset" \
+            and topic_parts[1] not in ("params", "parameters") \
+            and not _accepts_device(topic_parts[1]):
+        return
 
     # Session reset. Device-scoped (ufameasy/<device_id>/session/reset) clears
     # only that machine. The legacy unscoped topic clears every machine; the
@@ -226,7 +275,7 @@ def _handle_message(msg):
 
             if channel == STATE_SEGMENT:
                 updated = state.update_rmc_state(device_id, data)
-                register_device(device_id, device_id)
+                mark_device_reported(device_id)
                 machine_ip = data.get("machine_ip")
                 if isinstance(machine_ip, str) and machine_ip and _last_machine_ip.get(device_id) != machine_ip:
                     set_device_ip(device_id, machine_ip)  # write only when it changes
@@ -366,9 +415,11 @@ def _handle_message(msg):
             session_id = data.get("session_id")
             file_name = _clean_file_name(data.get("file_name"))
             total_layers = data.get("total_layers")
+            if not _owns_session(device_id, session_id):
+                return
 
             try:
-                register_device(device_id, device_id)
+                mark_device_reported(device_id)
                 create_session(session_id, device_id, file_name, total_layers)
             except Exception as exc:
                 print(f"[DB] session/start failed: {exc}")
@@ -387,6 +438,8 @@ def _handle_message(msg):
             data = json.loads(payload)
             session_id = data.get("session_id") or _active_sessions.get(device_id)
             status = data.get("status") or "ended"
+            if not _owns_session(device_id, session_id):
+                return
 
             if session_id:
                 try:
@@ -408,6 +461,8 @@ def _handle_message(msg):
         if topic_parts[2:] == ["runtime"]:
             data = _clean_file_fields(json.loads(payload))
             session_id = data.get("session_id") or _active_sessions.get(device_id)
+            if not _owns_session(device_id, session_id):
+                return
 
             for key, value in data.items():
                 state.update_parameter(device_id, key, value)
@@ -447,6 +502,8 @@ def _handle_message(msg):
             # them through the same dashboard update channel.
             data = _clean_file_fields(json.loads(payload))
             session_id = data.get("session_id") or _active_sessions.get(device_id)
+            if not _owns_session(device_id, session_id):
+                return
             for key, value in data.items():
                 state.update_parameter(device_id, key, value)
             state.update_parameter(device_id, "_session_id", session_id)
@@ -515,7 +572,7 @@ def _handle_message(msg):
             if session_id is None:
                 auto_session_id = f"auto-{device_id}"
                 try:
-                    register_device(device_id, device_id)
+                    mark_device_reported(device_id)
                     create_session(auto_session_id, device_id, "unknown", 0)
                 except Exception as exc:
                     print(f"[DB] auto-session create failed: {exc}")

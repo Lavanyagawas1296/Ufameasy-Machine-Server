@@ -322,6 +322,7 @@ def _init_sqlite() -> None:
         legacy_columns = {
             "devices": (("machine_ip", "TEXT"), ("company_id", "INTEGER"), ("site_id", "INTEGER")),
             "sessions": (("gcode_params", "TEXT"),),
+            "rmc_server_files": (("company_id", "INTEGER"),),
             "rmc_control_locks": (
                 ("client_id", "TEXT NOT NULL DEFAULT ''"),
                 ("operator_name", "TEXT NOT NULL DEFAULT ''"),
@@ -439,6 +440,104 @@ def ensure_company(name: str) -> int:
         return int(conn.execute("SELECT company_id FROM companies WHERE name = ?", (name,)).fetchone()[0])
 
 
+# ---------------------------------------------------------------------------
+# Machine credentials
+#
+# A machine proves who it is with device_id + password. The server looks the
+# password up and takes the device id FROM THE STORED ROW, never from the
+# request, so a machine cannot claim to be another machine.
+# ---------------------------------------------------------------------------
+
+def create_device_credential(device_id: str, password_hash: str, *,
+                             created_by: int | None = None,
+                             expires_at: str | None = None) -> int:
+    with transaction() as conn:
+        conn.execute(
+            """INSERT INTO device_credentials (device_id, password_hash, created_at, created_by, expires_at)
+               VALUES (?, ?, ?, ?, ?)""",
+            (device_id, password_hash, _now_iso(), created_by, expires_at),
+        )
+        return int(conn.execute(
+            "SELECT MAX(credential_id) FROM device_credentials WHERE device_id = ?", (device_id,)
+        ).fetchone()[0])
+
+
+def live_device_credentials(device_id: str) -> list[dict]:
+    """Credentials that could still authenticate: not revoked, not expired."""
+    now = _now_iso()
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT credential_id, device_id, password_hash, created_at, expires_at, last_used_at
+               FROM device_credentials
+               WHERE device_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+               ORDER BY credential_id DESC""",
+            (device_id, now),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def touch_device_credential(credential_id: int) -> None:
+    with transaction() as conn:
+        conn.execute(
+            "UPDATE device_credentials SET last_used_at = ? WHERE credential_id = ?",
+            (_now_iso(), credential_id),
+        )
+
+
+def revoke_device_credential(credential_id: int) -> bool:
+    with transaction() as conn:
+        return conn.execute(
+            "UPDATE device_credentials SET revoked_at = ? WHERE credential_id = ? AND revoked_at IS NULL",
+            (_now_iso(), credential_id),
+        ).rowcount > 0
+
+
+def revoke_all_device_credentials(device_id: str) -> int:
+    with transaction() as conn:
+        return max(conn.execute(
+            "UPDATE device_credentials SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL",
+            (_now_iso(), device_id),
+        ).rowcount, 0)
+
+
+def device_status(device_id: str) -> str | None:
+    with connection() as conn:
+        row = conn.execute("SELECT status FROM devices WHERE device_id = ?", (device_id,)).fetchone()
+    return (row[0] or "provisioned") if row else None
+
+
+def mark_device_reported(device_id: str) -> None:
+    """First contact turns a provisioned machine into an active one."""
+    now = _now_iso()
+    with transaction() as conn:
+        conn.execute(
+            "UPDATE devices SET status = 'active', first_seen = COALESCE(first_seen, ?), last_seen = ?"
+            " WHERE device_id = ? AND COALESCE(status, '') <> 'suspended'",
+            (now, now, device_id),
+        )
+
+
+def set_device_status(device_id: str, status: str) -> bool:
+    with transaction() as conn:
+        return conn.execute(
+            "UPDATE devices SET status = ? WHERE device_id = ?", (status, device_id)
+        ).rowcount > 0
+
+
+def rename_device(device_id: str, name: str) -> bool:
+    with transaction() as conn:
+        return conn.execute(
+            "UPDATE devices SET name = ? WHERE device_id = ?", (name, device_id)
+        ).rowcount > 0
+
+
+def list_sites(company_id: int) -> list[dict]:
+    with connection() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT site_id, name FROM sites WHERE company_id = ? ORDER BY name", (company_id,)
+        ).fetchall()]
+
+
 def ensure_site(company_id: int, name: str) -> int:
     now = datetime.now(timezone.utc).isoformat()
     with transaction() as conn:
@@ -544,6 +643,15 @@ def list_sessions(device_id: str | None = None) -> list[dict]:
         else:
             rows = conn.execute("SELECT * FROM sessions ORDER BY started_at DESC").fetchall()
     return [dict(row) for row in rows]
+
+
+def session_device_id(session_id: str) -> str | None:
+    """The machine a job belongs to, for per-company access checks."""
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT device_id FROM sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+    return row[0] if row else None
 
 
 def get_session_replay_rows(session_id: str) -> tuple[dict | None, list[dict], list[dict]]:
@@ -758,13 +866,14 @@ def create_rmc_server_file(
     uploaded_by: str,
     uploaded_at: str,
     stored_name: str,
+    company_id: int | None = None,
 ) -> dict:
     with transaction() as conn:
         conn.execute(
             """INSERT INTO rmc_server_files
-               (file_id, display_name, size, sha256, uploaded_by, uploaded_at, stored_name)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (file_id, display_name, size, sha256, uploaded_by, uploaded_at, stored_name),
+               (file_id, display_name, size, sha256, uploaded_by, uploaded_at, stored_name, company_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (file_id, display_name, size, sha256, uploaded_by, uploaded_at, stored_name, company_id),
         )
     return {
         "file_id": file_id,
@@ -774,6 +883,7 @@ def create_rmc_server_file(
         "uploaded_by": uploaded_by,
         "uploaded_at": uploaded_at,
         "stored_name": stored_name,
+        "company_id": company_id,
     }
 
 
@@ -783,15 +893,26 @@ def get_rmc_server_file(file_id: str) -> dict | None:
     return dict(row) if row else None
 
 
-def get_rmc_server_file_by_sha256(sha256: str) -> dict | None:
+def get_rmc_server_file_by_sha256(sha256: str, company_id: int | None = None) -> dict | None:
+    """The copy owned by *company_id* (None: the one uploaded by staff)."""
     with connection() as conn:
-        row = conn.execute("SELECT * FROM rmc_server_files WHERE sha256 = ?", (sha256,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM rmc_server_files WHERE sha256 = ? AND COALESCE(company_id, 0) = ?",
+            (sha256, company_id or 0),
+        ).fetchone()
     return dict(row) if row else None
 
 
-def list_rmc_server_files() -> list[dict]:
+def list_rmc_server_files(company_id: int | None = None) -> list[dict]:
+    """Files of one company, or every file when *company_id* is None (staff)."""
     with connection() as conn:
-        rows = conn.execute("SELECT * FROM rmc_server_files ORDER BY uploaded_at DESC").fetchall()
+        if company_id is None:
+            rows = conn.execute("SELECT * FROM rmc_server_files ORDER BY uploaded_at DESC").fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM rmc_server_files WHERE company_id = ? ORDER BY uploaded_at DESC",
+                (company_id,),
+            ).fetchall()
     return [dict(row) for row in rows]
 
 
@@ -799,6 +920,17 @@ def delete_rmc_server_file(file_id: str) -> bool:
     with transaction() as conn:
         cur = conn.execute("DELETE FROM rmc_server_files WHERE file_id = ?", (file_id,))
         return bool(cur.rowcount)
+
+
+def link_gcode_to_device(sha256: str, device_id: str, file_name: str) -> None:
+    """Remember that this machine used this file, so its own history can open it."""
+    with transaction() as conn:
+        conn.execute(
+            """INSERT INTO gcode_file_devices (sha256, device_id, file_name, last_seen) VALUES (?, ?, ?, ?)
+               ON CONFLICT(sha256, device_id) DO UPDATE SET file_name = excluded.file_name,
+                   last_seen = excluded.last_seen""",
+            (sha256, device_id, file_name, _now_iso()),
+        )
 
 
 def is_rmc_file_in_flight(file_id: str) -> bool:
@@ -1080,11 +1212,58 @@ def list_audit(limit: int = 200) -> list[dict]:
 
 
 def company_device_ids(company_id: int) -> list[str]:
+    """Machines a company may see: its own, plus any shared with it."""
     with connection() as conn:
         rows = conn.execute(
-            "SELECT device_id FROM devices WHERE company_id = ? ORDER BY device_id", (company_id,)
+            """SELECT device_id FROM devices WHERE company_id = ?
+               UNION SELECT device_id FROM device_shares WHERE company_id = ?
+               ORDER BY device_id""", (company_id, company_id)
         ).fetchall()
     return [r[0] for r in rows]
+
+
+def share_device(device_id: str, company_id: int) -> None:
+    """Let another company see this machine too; its owner does not change."""
+    with transaction() as conn:
+        conn.execute(
+            """INSERT INTO device_shares (device_id, company_id, created_at) VALUES (?, ?, ?)
+               ON CONFLICT(device_id, company_id) DO NOTHING""",
+            (device_id, company_id, _now_iso()),
+        )
+
+
+def unshare_device(device_id: str, company_id: int) -> bool:
+    with transaction() as conn:
+        return conn.execute(
+            "DELETE FROM device_shares WHERE device_id = ? AND company_id = ?", (device_id, company_id)
+        ).rowcount > 0
+
+
+def list_device_shares() -> list[dict]:
+    with connection() as conn:
+        return [dict(r) for r in conn.execute(
+            """SELECT s.device_id, s.company_id, c.name AS company FROM device_shares s
+               JOIN companies c ON c.company_id = s.company_id ORDER BY s.device_id, c.name"""
+        ).fetchall()]
+
+
+def list_company_devices(company_id: int | None) -> list[dict]:
+    """Machines of one company, or every machine when *company_id* is None (staff).
+
+    ``last_seen`` is NULL until a machine first reports, which is what the
+    dashboards show as "waiting for first connection".
+    """
+    sql = ("SELECT device_id, name, company_id, site_id, last_seen FROM devices"
+           " {where} ORDER BY COALESCE(name, device_id)")
+    with connection() as conn:
+        if company_id is None:
+            rows = conn.execute(sql.format(where="")).fetchall()
+        else:
+            rows = conn.execute(sql.format(
+                where="WHERE company_id = ? OR device_id IN"
+                      " (SELECT device_id FROM device_shares WHERE company_id = ?)"),
+                (company_id, company_id)).fetchall()
+    return [dict(r) for r in rows]
 
 
 def list_companies() -> list[dict]:

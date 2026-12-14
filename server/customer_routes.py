@@ -53,13 +53,26 @@ def _customer_user(request: Request) -> CurrentUser:
     return user
 
 
+def dashboard_company_id() -> int | None:
+    return next((c["company_id"] for c in db.list_companies()
+                 if c["name"].casefold() == config.DASHBOARD_COMPANY.casefold()), None)
+
+
+def _visible_device_ids(user: CurrentUser) -> list[str] | None:
+    """Staff see only the dashboard company's machines here (None: not set up)."""
+    allowed = user.allowed_device_ids()
+    if allowed is None and (company_id := dashboard_company_id()) is not None:
+        return db.company_device_ids(company_id) or None
+    return allowed
+
+
 def resolve_customer_device(user: CurrentUser, requested: str | None = None) -> str | None:
     """The machine a customer-dashboard request is about.
 
-    Customers only ever get a machine of their own company; staff may pick any
-    machine with ?device_id= (default: UFAM_CUSTOMER_DEVICE_ID, else the first).
+    Customers only ever get a machine of their own company, and staff one of the
+    dashboard company's (default: UFAM_CUSTOMER_DEVICE_ID, else the first).
     """
-    allowed = user.allowed_device_ids()
+    allowed = _visible_device_ids(user)
     requested = (requested or "").strip() or None
     if requested:
         if allowed is not None and requested not in allowed:
@@ -68,6 +81,8 @@ def resolve_customer_device(user: CurrentUser, requested: str | None = None) -> 
             raise _generic_error(404, "not_found")
         return requested
     if allowed is not None:
+        if config.CUSTOMER_DEVICE_ID in allowed and user.is_internal:
+            return config.CUSTOMER_DEVICE_ID
         return allowed[0] if allowed else None
     if config.CUSTOMER_DEVICE_ID:
         return config.CUSTOMER_DEVICE_ID
@@ -200,6 +215,37 @@ def _logs_range(start_value: str | None, end_value: str | None) -> tuple[datetim
     if start > end:
         raise _invalid()
     return start, end
+
+
+@router.get("/machines")
+def list_machines(
+    request: Request,
+    user: CurrentUser = Depends(_customer_user),
+) -> Response:
+    """Machines this account may view, for the dashboard's machine picker.
+
+    Customers get their own company's machines; internal staff get the
+    dashboard company's. A machine that has never reported is returned with
+    ``status: "provisioned"`` so the dashboard can show it as waiting instead of
+    hiding it.
+    """
+    _rate_limit(request)
+    allowed = _visible_device_ids(user)
+    rows = db.list_company_devices(None if user.is_internal else user.company_id)
+    if allowed is not None:
+        permitted = set(allowed)
+        rows = [r for r in rows if r["device_id"] in permitted]
+    selected = resolve_customer_device(user, request.query_params.get("device_id"))
+    machines = [
+        {
+            "device_id": r["device_id"],
+            "name": r.get("name") or r["device_id"],
+            "last_seen": r.get("last_seen"),
+            "status": "active" if r.get("last_seen") else "provisioned",
+        }
+        for r in rows
+    ]
+    return _json_response({"machines": machines, "selected": selected}, request, None)
 
 
 @router.get("/overview")

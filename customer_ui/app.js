@@ -2,11 +2,57 @@
 
 // ---------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
-const deviceParam = new URLSearchParams(location.search).get("device_id");
+const DEVICE_STORAGE_KEY = "ufameasy.customer.device";
+// The machine this page is showing: the ?device_id= in the URL, else the one
+// picked last time. The server still checks it belongs to this account, so a
+// stale value simply 404s and we fall back to the account's first machine.
+const deviceParam = new URLSearchParams(location.search).get("device_id")
+  || (() => { try { return localStorage.getItem(DEVICE_STORAGE_KEY); } catch { return null; } })();
 const api = (path) => {
   const url = `api/customer/${path}`;
   return deviceParam ? `${url}${url.includes("?") ? "&" : "?"}device_id=${encodeURIComponent(deviceParam)}` : url;
 };
+
+// ------------------------------------------------------------ machine picker
+async function initMachinePicker() {
+  const select = $("machineSelect");
+  if (!select) return;
+  let data;
+  try {
+    const res = await fetch(api("machines"), { credentials: "same-origin" });
+    if (!res.ok) return;
+    data = await res.json();
+  } catch { return; }
+  const machines = (data && data.machines) || [];
+  const selected = (data && data.selected) || deviceParam;
+  if (selected) {
+    try { localStorage.setItem(DEVICE_STORAGE_KEY, selected); } catch { /* private mode */ }
+  }
+  const current = machines.find((m) => m.device_id === selected);
+  if (current) {
+    setText("machineName", current.name);
+    const mobile = $("mobileMachineName");
+    if (mobile) mobile.textContent = current.name;
+  }
+  // One machine needs no picker: the name alone is clearer.
+  if (machines.length < 2) return;
+  clear(select);
+  for (const m of machines) {
+    const label = m.status === "provisioned" ? `${m.name} (waiting)` : m.name;
+    select.append(el("option", { value: m.device_id, text: label }));
+  }
+  select.value = selected || machines[0].device_id;
+  select.hidden = false;
+  $("machineName").hidden = true;
+  select.addEventListener("change", () => {
+    const next = select.value;
+    try { localStorage.setItem(DEVICE_STORAGE_KEY, next); } catch { /* private mode */ }
+    // Reload with the machine in the URL so every panel refetches for it.
+    const params = new URLSearchParams(location.search);
+    params.set("device_id", next);
+    location.search = params.toString();
+  });
+}
 const TZ = "Asia/Kolkata";
 const MAX_RUN_ROWS = 15;          // on-screen job history collapses after 15 runs until "Show all runs" is clicked
 const TIMELINE_ROW_DAYS = 7;      // longer periods are drawn as one bar per day
@@ -819,3 +865,4 @@ document.addEventListener("visibilitychange", () => {
 });
 connectLive();
 route();
+initMachinePicker();

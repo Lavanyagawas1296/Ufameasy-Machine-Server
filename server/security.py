@@ -4,8 +4,8 @@ Roles
 -----
 super_admin      UFAM staff. Everything, every company, user management, audit log.
 operator         UFAM staff. Main dashboard + remote machine control, every machine.
-customer_admin   Customer. Customer dashboard for their company's machines; manages
-                 their company's viewer accounts.
+customer_admin   Customer. Full machine and Remote Machine Control access for
+                 their company's machines; manages their company's viewer accounts.
 customer_viewer  Customer. Customer dashboard for their company's machines, read-only.
 
 Sessions
@@ -40,6 +40,10 @@ INTERNAL_ROLES = frozenset({SUPER_ADMIN, OPERATOR})
 CUSTOMER_ROLES = frozenset({CUSTOMER_ADMIN, CUSTOMER_VIEWER})
 
 VIEW_MAIN_DASHBOARD = "view_main_dashboard"
+# The machine dashboard itself (live state, history, logs, camera). Everyone who
+# can sign in gets it; customers are then limited to their own company's
+# machines by the device-scope check in server/routes.py.
+VIEW_MACHINE_DASHBOARD = "view_machine_dashboard"
 CONTROL_MACHINE = "control_machine"
 VIEW_CUSTOMER_DASHBOARD = "view_customer_dashboard"
 MANAGE_USERS = "manage_users"                  # any user, any company
@@ -48,18 +52,31 @@ VIEW_AUDIT = "view_audit"
 
 PERMISSIONS: dict[str, frozenset[str]] = {
     SUPER_ADMIN: frozenset({
-        VIEW_MAIN_DASHBOARD, CONTROL_MACHINE, VIEW_CUSTOMER_DASHBOARD,
+        VIEW_MAIN_DASHBOARD, VIEW_MACHINE_DASHBOARD, CONTROL_MACHINE, VIEW_CUSTOMER_DASHBOARD,
         MANAGE_USERS, MANAGE_COMPANY_USERS, VIEW_AUDIT,
     }),
-    OPERATOR: frozenset({VIEW_MAIN_DASHBOARD, CONTROL_MACHINE, VIEW_CUSTOMER_DASHBOARD}),
-    CUSTOMER_ADMIN: frozenset({VIEW_CUSTOMER_DASHBOARD, MANAGE_COMPANY_USERS}),
-    CUSTOMER_VIEWER: frozenset({VIEW_CUSTOMER_DASHBOARD}),
+    OPERATOR: frozenset({
+        VIEW_MAIN_DASHBOARD, VIEW_MACHINE_DASHBOARD, CONTROL_MACHINE, VIEW_CUSTOMER_DASHBOARD,
+    }),
+    CUSTOMER_ADMIN: frozenset({
+        VIEW_MACHINE_DASHBOARD, CONTROL_MACHINE, VIEW_CUSTOMER_DASHBOARD,
+        MANAGE_COMPANY_USERS,
+    }),
+    CUSTOMER_VIEWER: frozenset({VIEW_MACHINE_DASHBOARD, VIEW_CUSTOMER_DASHBOARD}),
 }
 
 # Role used by the Remote Machine Control service for its own checks.
-_RMC_ROLE = {SUPER_ADMIN: "admin", OPERATOR: "operator"}
+_RMC_ROLE = {
+    SUPER_ADMIN: "admin",
+    OPERATOR: "operator",
+    # A customer admin has the full RMC panel and may administer control locks,
+    # but every device endpoint remains constrained to that user's company.
+    CUSTOMER_ADMIN: "admin",
+}
 
 MIN_PASSWORD_LENGTH = 10
+# Machine passwords are generated, never typed by a person, so they can be long.
+DEVICE_PASSWORD_LENGTH = 32
 _hasher = PasswordHasher()
 _DUMMY_HASH = _hasher.hash("timing-equaliser-not-a-password")
 
@@ -143,6 +160,30 @@ class CurrentUser:
             "company_id": self.company_id,
             "permissions": sorted(self.permissions),
         }
+
+
+def generate_device_password() -> str:
+    """A fresh machine password. Shown once, then only its hash is kept."""
+    return secrets.token_urlsafe(DEVICE_PASSWORD_LENGTH)
+
+
+def authenticate_device(device_id: str, password: str):
+    """Return the device id this credential belongs to, or None.
+
+    The caller must use the RETURNED id, not the one it was given: that is what
+    stops a machine writing telemetry as another machine. Every live credential
+    is checked so that a rotation overlap works.
+    """
+    device_id = (device_id or "").strip()
+    if not device_id or not password:
+        return None
+    if db.device_status(device_id) in (None, "suspended"):
+        return None
+    for credential in db.live_device_credentials(device_id):
+        if verify_password(credential["password_hash"], password):
+            db.touch_device_credential(credential["credential_id"])
+            return credential["device_id"]
+    return None
 
 
 # ---------------------------------------------------------------------------

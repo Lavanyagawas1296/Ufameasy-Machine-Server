@@ -16,7 +16,7 @@ from typing import Any, Callable, TypeVar
 
 from server import customer_config as config
 from server import db
-from server.routes import _machine_hours_from_odometer
+from server.routes import _machine_hours
 from server.state_store import state
 
 
@@ -654,8 +654,8 @@ def overview(device_id: str, window: str, *, now: datetime | None = None) -> dic
             "device_id": device_id,
             "machine_label": os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or device_id,
             "loaded_file": loaded_file(device_id),
-            "machine_hours": _machine_hours_from_odometer(),
-            "machine_hours_scope": "server",
+            "machine_hours": _machine_hours(device_id),
+            "machine_hours_scope": "device",
             "jobs": job_summary(window, now=now_utc),
         }
         result.update(live_device_status(device_id, now=now_utc))
@@ -706,7 +706,10 @@ def _is_unnamed_file(value: object) -> bool:
 
 
 def _available_gcode_file(name: str) -> tuple[str, Path] | None:
-    """Return the newest on-disk registry entry matching a basename.
+    """Return this machine's newest on-disk registry entry matching a basename.
+
+    Only files the machine in scope has used are considered: two customers may
+    both have a "part.nc", and neither may be handed the other's.
 
     The request name is only ever used as a SQL parameter.  The filesystem
     path comes from the content hash persisted by the server's G-code ingest.
@@ -716,17 +719,23 @@ def _available_gcode_file(name: str) -> tuple[str, Path] | None:
     if clean_name and clean_name not in names:
         names.append(clean_name)
 
+    device_id = _DEVICE_SCOPE.get() or config.CUSTOMER_DEVICE_ID
+
     def registry_file() -> tuple[str, Path] | None:
         conn = db.get_conn()
         try:
             row = None
             for candidate in names:
                 row = conn.execute(
-                    """SELECT sha256, file_name FROM gcode_files
+                    """SELECT sha256, file_name FROM (
+                           SELECT sha256, file_name, last_seen FROM gcode_files WHERE device_id = ?
+                           UNION ALL
+                           SELECT sha256, file_name, last_seen FROM gcode_file_devices WHERE device_id = ?
+                       ) AS files
                        WHERE lower(file_name) = lower(?)
                        ORDER BY last_seen DESC, sha256 DESC
                        LIMIT 1""",
-                    (candidate,),
+                    (device_id, device_id, candidate),
                 ).fetchone()
                 if row is not None:
                     break
@@ -753,7 +762,7 @@ def _available_gcode_file(name: str) -> tuple[str, Path] | None:
         try:
             from server.gcode_ingest import ingest_gcode_file
 
-            ingest_gcode_file(source, clean_name, device_id=_DEVICE_SCOPE.get() or config.CUSTOMER_DEVICE_ID)
+            ingest_gcode_file(source, clean_name, device_id=device_id)
         except (OSError, *db.DBError):
             pass
         result = registry_file()
@@ -761,7 +770,7 @@ def _available_gcode_file(name: str) -> tuple[str, Path] | None:
             return result
 
     # Files uploaded through Remote Machine Control already reside in the
-    # server archive and are safe to serve from any cloud deployment.
+    # server archive. Serve only those of a company that may see this machine.
     conn = db.get_conn()
     try:
         row = None
@@ -769,9 +778,12 @@ def _available_gcode_file(name: str) -> tuple[str, Path] | None:
             row = conn.execute(
                 """SELECT display_name, stored_name FROM rmc_server_files
                    WHERE lower(display_name) = lower(?)
+                     AND company_id IN (
+                         SELECT company_id FROM devices WHERE device_id = ?
+                         UNION SELECT company_id FROM device_shares WHERE device_id = ?)
                    ORDER BY uploaded_at DESC
                    LIMIT 1""",
-                (candidate,),
+                (candidate, device_id, device_id),
             ).fetchone()
             if row is not None:
                 break

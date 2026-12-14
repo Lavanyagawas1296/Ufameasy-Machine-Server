@@ -1,6 +1,6 @@
 # UFAMeasy server: VPS deployment runbook
 
-This runbook takes the `sanjay/docker-deploy` branch from your PC to a running server. The commands assume a Debian 12 VPS. Do a full rehearsal on a local Linux VM first (Step 0). The background and design are in `docs/HANDOVER.md`, sections 1 to 10.
+This runbook takes the `lavanya/production-ready` branch to a running server. The commands assume a Debian 12 VPS. Do a full rehearsal on a local Linux VM first (Step 0). Who does what, and what changed recently, is in `docs/DEVOPS_HANDOVER.md`. The background and design are in `docs/HANDOVER.md`, sections 1 to 10.
 
 ## Before you start
 
@@ -11,12 +11,10 @@ Collect these before you log in to the VPS. Anything secret goes only into the V
 | Debian 12 VPS with root or sudo SSH access | your VPS provider | Step 2 onward |
 | The provider's web console (VNC or serial) login | your VPS provider | fallback if SSH locks you out (Step 2.5) |
 | Tailscale account with admin rights on the tailnet | login.tailscale.com | Step 1, Step 2, Step 6 |
-| Device id of every machine, and the company each one belongs to | UFAMeasy on each machine PC, and your client list | Step 4, Step 5, Step 7 |
-| 6 secrets: JWT, control password, RMC transfer, ingest key, Postgres, MQTT passwords | you generate them in Step 4 | Step 4 |
+| Device id of every machine, and the company each one belongs to | Lavanya | Step 7 |
+| 6 secrets: JWT, control password, RMC transfer, Postgres, the server's MQTT password, video publish password | you generate them in Step 4 | Step 4 |
 
 You do **not** need a domain or a Cloudflare account. Phase 1 runs on Tailscale only. Public access through Cloudflare is an optional Phase 2 at the end.
-
-The branch is committed on your PC but is not on GitHub yet, because the account has no push access. Step 3 covers both ways of getting the code onto the VPS.
 
 When you finish, everything (machine PCs, staff and customers) reaches the VPS over Tailscale. Nothing listens on the public internet, not even SSH.
 
@@ -62,7 +60,7 @@ In the Tailscale admin console, open **Access controls** and replace the policy 
   "acls": [
     // Staff: everything on the server (SSH, dashboard, video), and remote access to machine PCs.
     {"action": "accept", "src": ["group:staff"], "dst": ["tag:ufam-server:*", "tag:ufam-machine:*"]},
-    // Machine PCs: dashboard/forwarder (8080), MQTT (1883), camera publish (8554). Nothing else.
+    // Machine PCs: telemetry upload (8080), MQTT (1883), camera publish (8554). Nothing else.
     {"action": "accept", "src": ["tag:ufam-machine"], "dst": ["tag:ufam-server:8080,1883,8554"]},
     // Customers: the dashboard only. Their own machines are chosen by their login, not by the network.
     {"action": "accept", "src": ["group:customers"], "dst": ["tag:ufam-server:8080"]}
@@ -76,7 +74,7 @@ In the Tailscale admin console, open **Access controls** and replace the policy 
 What this gives you:
 
 - Machine PCs cannot reach each other, so one client's PC can never see another client's.
-- Customers reach only port 8080 on the server. Live video ports (8889, 8189) are staff-only for now, because customer video is still undecided.
+- Customers reach only port 8080 on the server. Live video ports (8889, 8189) are staff-only for now, because MediaMTX has no login of its own. Customers get video through the server on port 8080, which checks their login.
 - Tagged devices do not expire, so the VPS and the machine PCs do not drop off the tailnet every 180 days.
 
 ## Step 2: Prepare the VPS
@@ -132,28 +130,12 @@ Docker's published ports bypass ufw. That is why the compose file binds every po
 
 ## Step 3: Get the code onto the VPS
 
-Use option A once the branch is on GitHub. Until then, option B copies it straight from your PC.
-
-**Option A: from GitHub.** First Lavanya must give you write access, and you must run `git push -u origin sanjay/docker-deploy` on your PC. The VPS also needs read access: add a deploy key, or clone over HTTPS with a token.
+Lavanya must push the branch and give the VPS read access first: add a deploy key, or clone over HTTPS with a token.
 
 ```bash
-git clone -b sanjay/docker-deploy git@github.com:Lavanyagawas1296/Ufameasy-Machine-Server.git ~/ufameasy
+git clone -b lavanya/production-ready git@github.com:Lavanyagawas1296/Ufameasy-Machine-Server.git ~/ufameasy
 cd ~/ufameasy
-```
-
-**Option B: bundle from your PC.** This works today. On the PC, in the repository folder:
-
-```powershell
-git bundle create ufameasy.bundle sanjay/docker-deploy
-scp ufameasy.bundle <user>@<TAILSCALE_IP>:~/
-```
-
-Then on the VPS:
-
-```bash
-git clone -b sanjay/docker-deploy ~/ufameasy.bundle ~/ufameasy
-cd ~/ufameasy
-git log --oneline -1
+git log --oneline -1             # compare with the commit Lavanya names
 ```
 
 All later commands run from `~/ufameasy`.
@@ -170,18 +152,20 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"   # run once per s
 nano .env
 ```
 
-Set the values in the table below. Compose fills `DATABASE_URL`, `MQTT_HOST`, `MEDIAMTX_HOST` and `UFAM_DATA_DIR` itself, so leave those as they are.
+Set the values in the table below. Compose fills `MQTT_HOST`, `MEDIAMTX_HOST` and `UFAM_DATA_DIR` itself, so leave those as they are. It does **not** fill `DATABASE_URL`.
 
 | Variable | Value |
 | --- | --- |
 | `UFAM_JWT_SECRET` | new secret |
 | `UFAM_CONTROL_PASS` | the password staff use to unlock machine control |
 | `RMC_TRANSFER_SECRET` | new secret |
-| `UFAM_INGEST_KEY` | new secret; every forwarder gets the same one (Step 6) |
+| `UFAM_INGEST_KEY`, `UFAM_ALLOW_LEGACY_INGEST_KEY` | leave empty and `0`; every machine has its own password now |
 | `POSTGRES_PASSWORD` | new secret. It must be URL-safe, and the generator above gives URL-safe characters |
+| `DATABASE_URL` | `postgresql+psycopg://ufameasy:<POSTGRES_PASSWORD>@postgres:5432/ufameasy`, with the same password as the line above |
 | `MQTT_USERNAME` / `MQTT_PASSWORD` | `server` / the password you give it in 4.2 |
 | `TAILSCALE_IP` | from Step 2.3 |
 | `RMC_SERVER_BASE_URL` | `http://<TAILSCALE_IP>:8080` |
+| `PUBLIC_MACHINE_HOST` | `<TAILSCALE_IP>` (used by the admin page) |
 | `UFAM_COOKIE_SECURE` | `false` (visitors on https still get Secure cookies) |
 | `TRUST_PROXY_HEADERS` | `1` |
 | `TELEMETRY_RETENTION_DAYS` | `180` (6 months; see "Data retention and disk") |
@@ -194,15 +178,14 @@ Then lock the file down with `chmod 600 .env`.
 
 ### 4.2 MQTT accounts
 
-Create one account for the server, plus one per machine. A machine's **username must be exactly its device id**. The broker's ACL lets a machine use only its own `ufameasy/<device_id>/...` topics, so if the username differs from the device id, that machine's data is blocked.
+Create the server's account here. Machine accounts are added later, with the command the admin page shows (Step 7). To let the broker read the accounts from Postgres instead, see `docs/DEVOPS_HANDOVER.md`, section 4. A machine's **username must be exactly its device id**. The broker's ACL lets a machine use only its own `ufameasy/<device_id>/...` topics, so if the username differs from the device id, that machine's data is blocked.
 
 ```bash
 docker run --rm -v "$PWD/deploy/mosquitto:/c" eclipse-mosquitto:2 mosquitto_passwd -c -b /c/passwd server '<server-password>'
-docker run --rm -v "$PWD/deploy/mosquitto:/c" eclipse-mosquitto:2 mosquitto_passwd -b /c/passwd <device_id> '<machine-password>'
 sudo chown 1883:1883 deploy/mosquitto/passwd && sudo chmod 600 deploy/mosquitto/passwd
 ```
 
-`-c` creates the file. Use it only on the first line, because it wipes any accounts already in the file. Repeat the second line for each machine.
+`-c` creates the file. Never use it again afterwards, because it wipes any accounts already in the file.
 
 ### 4.3 Video (MediaMTX)
 
@@ -240,7 +223,8 @@ Roles:
 
 - `super_admin`: full access.
 - `operator`: the main dashboard and machine control.
-- `customer_admin` and `customer_viewer`: the customer dashboard for their own company only.
+- `customer_admin`: full machine and Remote Machine Control access for its own company; can manage that company's viewers.
+- `customer_viewer`: read-only customer dashboard for its own company.
 
 Customers and their machines are added in Step 7.
 
@@ -248,7 +232,7 @@ To move data from an existing PC install, copy `params.db` and `ufameasy_sys.u5d
 
 ## Step 6: Set up each machine PC
 
-Tailscale runs on the machine's own Windows PC. Each machine PC joins the tailnet with the machine tag, then points UFAMeasy, the camera and the forwarder at the VPS's Tailscale IP. The web port is **8080** (nginx), not 8000 as in older notes.
+Do Step 7 first for a new client: the machine must exist on `/admin`, and its broker account on the VPS, before UFAMeasy can connect. The web port is **8080** (nginx), not 8000 as in older notes.
 
 1. In the Tailscale admin console, open **Settings → Keys → Generate auth key**:
    - turn **Reusable** off;
@@ -265,48 +249,35 @@ ping <TAILSCALE_IP>
 
    `--unattended` keeps Tailscale connected when nobody is logged in to Windows. The hostname makes the PC easy to find in the admin console.
 
-3. Set these Windows user environment variables, then restart UFAMeasy:
+3. In the UFAMeasy folder, copy `.env.example` to `.env` and fill in the addresses. Apart from the camera name, the file is the same on every machine PC, and it holds no device id and no machine password:
 
 | Variable | Value |
 | --- | --- |
-| `UFAMEASY_DEVICE_ID` | the machine's device id |
+| `UFAMEASY_CLOUD_URL` | `http://<TAILSCALE_IP>:8080` |
 | `UFAMEASY_MQTT_HOST` / `UFAMEASY_MQTT_PORT` | `<TAILSCALE_IP>` / `1883` |
-| `UFAMEASY_MQTT_USERNAME` / `UFAMEASY_MQTT_PASSWORD` | the device id / its password from Step 4.2 |
 | `UFAMEASY_MEDIAMTX_RTSP_URL` | `rtsp://publisher:<publish-password>@<TAILSCALE_IP>:8554` |
 | `UFAMEASY_CAMERA_DSHOW_DEVICE` | the camera name, e.g. `USB2.0 HD UVC WebCam` |
 | `UFAMEASY_AUTO_START_STREAM` | `1` |
 
-4. Set up the forwarder, which uploads UFAMeasy's logs to the server:
+   Windows environment variables with the same names win over this file. Remove old ones from earlier installs.
 
-```powershell
-copy tools\forwarder.env.example tools\forwarder.env
-# edit: CLOUD_URL=http://<TAILSCALE_IP>:8080  API_KEY=<UFAM_INGEST_KEY>  DEVICE_ID=<device id>
-powershell -ExecutionPolicy Bypass -File tools\install_forwarder_task.ps1
-```
+4. Start UFAMeasy. On a new PC the **Connect Machine** window opens after login; later it is in the menu bar. Enter the device id and password from `/admin`, or use **Paste from admin page**, and press **Connect**. UFAMeasy checks the login with the server and with the MQTT broker, and saves it only if both accept it. The password is stored encrypted with Windows DPAPI.
 
-   The forwarder writes its log to `%USERPROFILE%\.ufameasy\logs\forwarder.log`.
-
-UFAMeasy itself needs one change: it must publish a session reset as `ufameasy/<device_id>/session/reset`. The broker now blocks the old shared topic `ufameasy/session/reset`, which used to clear every machine at once. Until UFAMeasy is updated, a reset from the machine does not clear the dashboard. Everything else works.
+UFAMeasy then sends live values, events and video by itself. No separate forwarder is installed. If an older install left one, remove it: `Unregister-ScheduledTask -TaskName "UFAMeasy Forwarder"`.
 
 ## Step 7: Onboard a new client
 
 Each client organisation is a company on the server. Its users see only the machines assigned to that company. Repeat this checklist for every new client, and for every new machine an existing client gets.
 
-- [ ] **Device ids.** Write down each machine's device id, the company name exactly as it should appear, and a friendly name for each machine.
-- [ ] **MQTT accounts.** For each machine, run the second command in Step 4.2 (without `-c`), then `docker compose restart mosquitto`.
-- [ ] **Company and machines.** Pass `--device` once per machine:
+Open `http://<TAILSCALE_IP>:8080/admin` and log in as a `super_admin`.
 
-```bash
-docker compose exec server python -m server.manage seed-tenant --company "<Company>" --site "Main Site" --device <device_id_1> --device <device_id_2>
-docker compose exec server python -m server.manage set-device-name --device <device_id_1> --name "<friendly name>"
-```
-
+- [ ] **Organisation.** **Organisations → Add organisation**, with the name exactly as it should appear.
+- [ ] **Machines.** **Machines → Add machine** for each one: device id (small letters, digits, `_ -`), friendly name, organisation and site.
+- [ ] **Copy the two blocks** in the box that opens. They are shown once.
+  - The first holds the device id and password for UFAMeasy's Connect Machine window (Step 6.4). Do not put the password into `.env`, whatever the box says.
+  - The second is run on the VPS, in `~/ufameasy`. It adds the machine's MQTT account and makes the broker reload its accounts; nobody is disconnected.
 - [ ] **Machine PCs.** Do Step 6 on each one, with a new single-use key.
-- [ ] **Customer logins.** Create one `customer_admin` for the client, plus a `customer_viewer` for anyone else:
-
-```bash
-docker compose exec server python -m server.manage create-user --username <name> --role customer_admin --company "<Company>"
-```
+- [ ] **Customer logins.** **Users → Add user**: one `customer_admin` for the client, plus a `customer_viewer` for anyone else.
 
 - [ ] **Network access for the customer's people.** Invite each person to the tailnet (admin console → **Users → Invite**). Add their login to `group:customers` in the Step 1 policy, and send them `http://<TAILSCALE_IP>:8080`. If you have done Phase 2, send them the public URL instead and skip the invite.
 - [ ] **Check.** Log in as the new customer and confirm that you see this client's machines and no others. Then run a job on one machine and watch the values move.
@@ -326,8 +297,9 @@ Tick each check in order. A failure points to the step to revisit, and the Troub
 - [ ] MQTT reaches the server: while a machine is on, `docker compose exec mosquitto mosquitto_sub -u server -P '<server-password>' -t 'ufameasy/#' -v` shows its messages.
 - [ ] The ACL holds: when one machine publishes to another machine's topic, nothing appears in that `mosquitto_sub`. For example: `docker compose exec mosquitto mosquitto_pub -u <device_a> -P '<pw>' -t 'ufameasy/<device_b>/test' -m hi`.
 - [ ] A job on the machine moves the live values on the dashboard.
-- [ ] Live Stream plays for staff (WebRTC over Tailscale).
-- [ ] Customer Logs show new events within about 10 s, which means the forwarder works.
+- [ ] Live Stream plays for staff (WebRTC over Tailscale) and for a customer login (HLS through the server).
+- [ ] With the camera stopped, the dashboard shows "Camera offline"; when it starts again, the picture returns by itself.
+- [ ] Customer Logs show new events within about 10 s, which means UFAMeasy's upload works.
 - [ ] `docker compose logs server` shows `[DB] Telemetry retention: 180 days` at startup.
 - [ ] `docker compose logs backup` shows `next backup in ... s`, and the next morning a `.dump` file is in `./backups`.
 
@@ -372,7 +344,11 @@ Start with `docker compose ps` and `docker compose logs --tail 100 <service>`. M
 | `server` keeps restarting | `UFAM_JWT_SECRET` is missing, or Postgres is not ready | `docker compose logs server`; Postgres must show `healthy` |
 | Login loops back to the login page over Tailscale | `UFAM_COOKIE_SECURE=true` | set it to `false`, then `docker compose up -d server` |
 | A customer cannot open the dashboard | they are not on the tailnet, or not in `group:customers` | Step 7, network access |
-| A customer sees no machines | their company has no machines assigned, or the company name differs | `docker compose exec server python -m server.manage list-devices`, then `seed-tenant` with the exact company name |
+| A customer sees no machines | their company has no machines assigned, or the company name differs | `docker compose exec server python -m server.manage list-devices`, then assign the machine on `/admin` |
+| A machine's data never arrives, and the server log says "Ignoring messages from unregistered machine" (or "disabled") | it is not on `/admin`, or is disabled there | add or enable it on `/admin` |
+| UFAMeasy's Connect Machine window: "The server refused this device ID and password" | wrong password, or the machine is disabled | **New password** on `/admin`, then connect again |
+| Connect Machine window: "The MQTT broker refused this machine" | its broker account is missing or has an older password | run the command from `/admin` (Step 7) |
+| Dashboard shows "The video service is not running" | the server cannot reach MediaMTX's API on port 9997 | `docker compose logs mediamtx`; check `api: yes` in `mediamtx.yml` |
 | A machine's data never arrives | its MQTT username is not its device id, the password is wrong, or the PC is not tagged `tag:ufam-machine` | `docker compose logs mosquitto` shows the refused login or denied topic; the admin console shows the PC's tags |
 | Page shows "Machine server is restarting" for minutes | the server container is down | `docker compose logs server`, then `docker compose up -d server` |
 | Phase 2: dashboard loads but live values never move | WebSockets are off in Cloudflare | Phase 2, item 5 |

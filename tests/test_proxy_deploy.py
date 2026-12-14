@@ -91,6 +91,10 @@ class SessionResetScopeTests(unittest.TestCase):
         state.update_snapshot("machine_b", 1, {"layer": 1})
         self.loop = patch.object(mqtt_client, "mqtt_event_loop", None)
         self.loop.start()
+        registered = patch.object(mqtt_client, "device_status", return_value="active")
+        registered.start()
+        self.addCleanup(registered.stop)
+        mqtt_client._device_checks.clear()
 
     def tearDown(self):
         self.loop.stop()
