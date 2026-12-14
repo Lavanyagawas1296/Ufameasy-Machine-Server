@@ -32,7 +32,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"
 
 # One worker only: live state, WebSocket clients and the MQTT subscription
-# live in process memory (docs/HANDOVER.md section 2).
+# live in process memory.
 # Proxy headers are trusted from anyone because port 8000 is not published:
 # only the nginx container can reach it.
 CMD ["uvicorn", "server.main:app", "--host", "0.0.0.0", "--port", "8000", \
