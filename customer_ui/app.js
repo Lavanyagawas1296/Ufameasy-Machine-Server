@@ -8,9 +8,10 @@ const DEVICE_STORAGE_KEY = "ufameasy.customer.device";
 // stale value simply 404s and we fall back to the account's first machine.
 const deviceParam = new URLSearchParams(location.search).get("device_id")
   || (() => { try { return localStorage.getItem(DEVICE_STORAGE_KEY); } catch { return null; } })();
-const api = (path) => {
-  const url = `api/customer/${path}`;
-  return deviceParam ? `${url}${url.includes("?") ? "&" : "?"}device_id=${encodeURIComponent(deviceParam)}` : url;
+// api("logs", "limit=50") -> api/customer/logs?limit=50&device_id=...
+const api = (path, query = "") => {
+  const parts = [query, deviceParam ? `device_id=${encodeURIComponent(deviceParam)}` : ""].filter(Boolean);
+  return `api/customer/${path}${parts.length ? "?" + parts.join("&") : ""}`;
 };
 
 // ------------------------------------------------------------ header links
@@ -176,8 +177,8 @@ function setActionsEnabled(enabled) {
 
 function updateDownloadLinks() {
   const query = reportQuery();
-  $("downloadPdf").href = `${api("report/usage.pdf")}?${query}`;
-  $("downloadCsv").href = `${api("report/jobs.csv")}?${query}`;
+  $("downloadPdf").href = api("report/usage.pdf", query);
+  $("downloadCsv").href = api("report/jobs.csv", query);
 }
 
 function setLoading(on) {
@@ -245,7 +246,7 @@ async function loadReport({ quiet = false } = {}) {
   if (!quiet) { reportError(); setLoading(true); }
   updateDownloadLinks();
   try {
-    const response = await request(`${api("report")}?${reportQuery()}`, { signal: controller.signal });
+    const response = await request(api("report", reportQuery()), { signal: controller.signal });
     if (seq !== R.seq || needsLogin(response)) return;
     if (response.status === 400) {
       reportError(`This period cannot be shown. Choose up to ${R.maxPeriodDays} days, ending today or earlier.`);
@@ -664,12 +665,12 @@ async function viewFile(name, trigger) {
   setText("fileModalTitle", name);
   setText("filePreview", "Loading preview…");
   setText("filePreviewMeta", "");
-  $("downloadPreviewFile").href = `${api("files/download")}?name=${encodeURIComponent(name)}`;
+  $("downloadPreviewFile").href = api("files/download", `name=${encodeURIComponent(name)}`);
   $("downloadPreviewFile").setAttribute("download", name);
   $("closeFileModal").onclick = () => { modal.close(); trigger.focus(); };
   modal.showModal();
   try {
-    const response = await request(`${api("files/view")}?name=${encodeURIComponent(name)}&lines=500`);
+    const response = await request(api("files/view", `name=${encodeURIComponent(name)}&lines=500`));
     if (needsLogin(response)) return;
     if (!response.ok) throw new Error();
     const data = await response.json();
@@ -700,7 +701,7 @@ function logParams(cursor = "") {
   return p;
 }
 function logsError(message = "") { $("logsError").hidden = !message; $("logsError").textContent = message; }
-function updateLogsDownload() { $("downloadLogs").href = `${api("logs/download")}?${logParams()}`; }
+function updateLogsDownload() { $("downloadLogs").href = api("logs/download", logParams()); }
 function customLogsValid() { const f = $("logsFrom").value, t = $("logsTo").value; return f && t && new Date(f) <= new Date(t); }
 
 async function loadLogs(append = false) {
@@ -712,7 +713,7 @@ async function loadLogs(append = false) {
   logsError();
   updateLogsDownload();
   try {
-    const response = await request(`${api("logs")}?${logParams(append ? L.cursor : "")}`, { signal: controller.signal });
+    const response = await request(api("logs", logParams(append ? L.cursor : "")), { signal: controller.signal });
     if (seq !== L.seq || needsLogin(response)) return;
     if (!response.ok) throw new Error();
     const rows = await response.json();
