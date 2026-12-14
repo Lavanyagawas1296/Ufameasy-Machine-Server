@@ -324,6 +324,7 @@ def _init_sqlite() -> None:
                         ("company_disabled", "INTEGER NOT NULL DEFAULT 0")),
             "users": (("all_devices", "INTEGER NOT NULL DEFAULT 1"),),
             "device_credentials": (("broker_hash", "TEXT"),),
+            "companies": (("own_dashboard", "INTEGER NOT NULL DEFAULT 0"),),
             "sessions": (("gcode_params", "TEXT"),),
             "rmc_server_files": (("company_id", "INTEGER"),),
             "rmc_control_locks": (
@@ -1355,3 +1356,11 @@ def list_company_devices(company_id: int | None) -> list[dict]:
 def list_companies() -> list[dict]:
     with connection() as conn:
         return [dict(r) for r in conn.execute("SELECT * FROM companies ORDER BY name").fetchall()]
+
+
+def set_dashboard_company(company_id: int | None) -> None:
+    """Give the PGP dashboard to one organisation (None: to none)."""
+    with transaction() as conn:
+        conn.execute("UPDATE companies SET own_dashboard = 0 WHERE own_dashboard <> 0")
+        if company_id is not None:
+            conn.execute("UPDATE companies SET own_dashboard = 1 WHERE company_id = ?", (company_id,))

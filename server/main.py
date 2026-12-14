@@ -390,7 +390,11 @@ def _no_store(response: Response) -> Response:
 
 @app.get("/api/me")
 def me(user: CurrentUser = Depends(security.current_user)):
-    return user.public()
+    # company_dashboard: this user can open the PGP dashboard (their own
+    # organisation's, or as staff the chosen organisation's).
+    company_id = dashboard_company_id()
+    own = company_id is not None and (user.is_internal or user.company_id == company_id)
+    return {**user.public(), "company_dashboard": bool(own and user.has(VIEW_CUSTOMER_DASHBOARD))}
 
 
 @app.get("/health")

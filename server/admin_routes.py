@@ -47,6 +47,11 @@ class NewCompany(BaseModel):
     name: str = Field(min_length=2, max_length=100)
 
 
+class DashboardCompany(BaseModel):
+    # The organisation that gets the PGP dashboard; null gives it to none.
+    company_id: int | None = None
+
+
 class DeviceStatus(BaseModel):
     status: str = Field(pattern="^(provisioned|active|suspended)$")
 
@@ -164,7 +169,22 @@ def change_user(user_id: int, body: UserChange, request: Request, actor: Current
 
 @router.get("/companies")
 def list_companies(actor: CurrentUser = Depends(_super_admin)):
-    return db.list_companies()
+    from server.customer_routes import dashboard_company_id
+    chosen = dashboard_company_id()
+    return [{**c, "own_dashboard": c["company_id"] == chosen} for c in db.list_companies()]
+
+
+@router.put("/dashboard-company")
+def choose_dashboard_company(body: DashboardCompany, request: Request,
+                             actor: CurrentUser = Depends(_super_admin)):
+    """Choose the one organisation whose users get the PGP dashboard."""
+    if body.company_id is not None and not any(
+            c["company_id"] == body.company_id for c in db.list_companies()):
+        raise HTTPException(status_code=404, detail="Company not found")
+    db.set_dashboard_company(body.company_id)
+    db.add_audit("dashboard_company_set", user_id=actor.user_id, username=actor.username,
+                 target=str(body.company_id), client_ip=_ip(request))
+    return {"company_id": body.company_id}
 
 
 @router.post("/companies", status_code=201)

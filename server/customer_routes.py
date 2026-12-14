@@ -54,7 +54,13 @@ def _customer_user(request: Request) -> CurrentUser:
 
 
 def dashboard_company_id() -> int | None:
-    return next((c["company_id"] for c in db.list_companies()
+    """The organisation that uses the PGP dashboard: the one chosen on /admin,
+    else the one named in UFAM_DASHBOARD_COMPANY (the earlier setting)."""
+    companies = db.list_companies()
+    chosen = next((c["company_id"] for c in companies if c.get("own_dashboard")), None)
+    if chosen is not None:
+        return chosen
+    return next((c["company_id"] for c in companies
                  if c["name"].casefold() == config.DASHBOARD_COMPANY.casefold()), None)
 
 

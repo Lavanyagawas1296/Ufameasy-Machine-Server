@@ -2525,10 +2525,12 @@
     .topbar .action-btn, .topbar-status-badge, .topbar-time, .user-chip-text strong, .user-chip-text span,
     .topbar-info-item > span { white-space: nowrap; }
     .topbar-right { min-width: 0; flex-wrap: nowrap; }
-    .topbar-info-item { min-width: 0; flex: 0 1 auto; }
+    .topbar-info-item { min-width: 0; flex: 0 1 auto; overflow: hidden; }
     #topbarFile { display: inline-block; max-width: 22ch; overflow: hidden; text-overflow: ellipsis;
       white-space: nowrap; vertical-align: bottom; }
-    @media (max-width: 1400px) { .topbar-info-item > span { display: none; } }
+    @media (max-width: 1600px) { .topbar-info-item > span { display: none; } }
+    /* The file name is also on the Current File card: drop it from the bar first. */
+    @media (max-width: 1280px) { .topbar-info-item { display: none; } }
 
     /* Logs: one readable line per event, raw record on click */
     .log-row { cursor: pointer; }
@@ -2652,6 +2654,7 @@
 
         <div class="topbar-time" id="topbarClock">-- : -- : --</div>
         <div class="user-chip"><div class="user-avatar" id="userAvatar" title="">?</div><div class="user-chip-text"><strong id="userName">—</strong><span id="userRole"></span></div></div>
+        <a id="companyDashLink" href="/?view=customer" class="action-btn" style="padding:5px 10px;text-decoration:none;display:none;">Company dashboard</a>
         <a id="adminLink" href="/admin" class="action-btn" style="padding:5px 10px;text-decoration:none;display:none;">Administration</a>
         <a id="orgLink" href="/org" class="action-btn" style="padding:5px 10px;text-decoration:none;display:none;">Organisation</a>
         <a id="accountLink" href="/account" class="action-btn" style="padding:5px 10px;text-decoration:none;display:none;">My password</a>
@@ -3829,6 +3832,9 @@
       // Administrators move between the console and the machine dashboard.
       const adminLink = document.getElementById('adminLink');
       if (adminLink && perms.includes('manage_users')) adminLink.style.display = '';
+      // The PGP dashboard, for its organisation's users and for staff.
+      const companyDashLink = document.getElementById('companyDashLink');
+      if (companyDashLink && currentUser.company_dashboard) companyDashLink.style.display = '';
       const orgLink = document.getElementById('orgLink');
       if (orgLink && !perms.includes('manage_users') && perms.includes('manage_company_machines')) orgLink.style.display = '';
       // Only providers and organisation admins change passwords; everyone else asks their admin.

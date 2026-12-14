@@ -511,6 +511,29 @@ class MachineAdminTests(RbacTests):
         ghost = client.put("/api/admin/devices/ghost_m1/assignment", json={"company_id": ids["Acme"]})
         self.assertEqual(ghost.status_code, 404)
 
+    def test_the_pgp_dashboard_goes_to_the_organisation_chosen_on_admin(self):
+        boss = self.client("boss")
+        ids = {c["name"]: c["company_id"] for c in db.list_companies()}
+        customer_page = "customer-assets/app.js"
+        # Nothing chosen yet: the organisation named in UFAM_DASHBOARD_COMPANY.
+        self.assertIn(customer_page, self.client("pgp_view").get("/").text)
+        self.assertTrue(self.client("pgp_view").get("/api/me").json()["company_dashboard"])
+        self.assertFalse(self.client("acme_view").get("/api/me").json()["company_dashboard"])
+        listed = {c["name"]: c["own_dashboard"] for c in boss.get("/api/admin/companies").json()}
+        self.assertEqual(listed, {"PGP Glass": True, "Acme": False})
+
+        self.assertEqual(boss.put("/api/admin/dashboard-company", json={"company_id": ids["Acme"]}).status_code, 200)
+        self.assertIn(customer_page, self.client("acme_view").get("/").text)
+        self.assertNotIn(customer_page, self.client("pgp_view").get("/").text)
+        self.assertTrue(self.client("acme_view").get("/api/me").json()["company_dashboard"])
+        self.assertTrue(boss.get("/api/me").json()["company_dashboard"])
+        self.assertIn("dashboard_company_set", [row["action"] for row in db.list_audit()])
+
+        # Only the provider chooses, and only an existing organisation.
+        self.assertEqual(self.client("pgp_admin").put("/api/admin/dashboard-company",
+                                                      json={"company_id": ids["PGP Glass"]}).status_code, 403)
+        self.assertEqual(boss.put("/api/admin/dashboard-company", json={"company_id": 9999}).status_code, 404)
+
     def test_customers_cannot_use_the_new_endpoints(self):
         self._register()
         client = self.client("pgp_admin")

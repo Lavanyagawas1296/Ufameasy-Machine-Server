@@ -102,15 +102,38 @@ function renderMachines() {
 function renderCompanies() {
   const tbody = $("companyRows");
   tbody.replaceChildren();
-  if (!companies.length) { emptyRow(tbody, 4, "No organisations yet."); return; }
+  if (!companies.length) { emptyRow(tbody, 6, "No organisations yet."); return; }
   for (const c of companies) {
     const tr = document.createElement("tr");
     tr.append(cell(c.name));
     tr.append(cell(String(devices.filter((d) => d.company_id === c.company_id).length)));
     tr.append(cell(String(users.filter((u) => u.company_id === c.company_id).length)));
     tr.append(cell(fmtDate(c.created_at)));
+    // One organisation has the PGP dashboard built for it; the rest use the standard one.
+    tr.append(c.own_dashboard ? pill("PGP dashboard", "active") : cell("Standard"));
+    const actions = document.createElement("td");
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "link";
+    toggle.textContent = c.own_dashboard ? "Use standard" : "Use PGP dashboard";
+    toggle.addEventListener("click", () => setDashboardCompany(c, !c.own_dashboard));
+    actions.append(toggle);
+    tr.append(actions);
     tbody.append(tr);
   }
+}
+
+async function setDashboardCompany(company, on) {
+  const current = companies.find((c) => c.own_dashboard);
+  const note = on && current && current.company_id !== company.company_id
+    ? `
+
+${current.name} goes back to the standard dashboard.` : "";
+  if (!confirm(on ? `Give ${company.name} the PGP dashboard?${note}` : `Move ${company.name} back to the standard dashboard?`)) return;
+  try {
+    await api("/dashboard-company", { method: "PUT", body: JSON.stringify({ company_id: on ? company.company_id : null }) });
+    await load();
+  } catch (err) { banner(String(err.message), true); }
 }
 
 function renderUsers() {
