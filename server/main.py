@@ -549,7 +549,8 @@ def _control_unlock_password_ok(user: CurrentUser, password: str) -> bool:
     UFAM_CONTROL_PASS while it is set; customers never can.
     """
     account = server_db.get_user_with_hash(user.username)
-    if account and account.get("is_active") and             security.verify_password(account.get("password_hash"), password or ""):
+    if account and account.get("is_active") and \
+            security.verify_password(account.get("password_hash"), password or ""):
         return True
     return user.is_internal and control_password_matches(password or "")
 
