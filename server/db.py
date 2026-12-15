@@ -702,6 +702,51 @@ def session_ids_that_ran(device_id: str) -> set[str]:
     return {r[0] for r in rows}
 
 
+def job_run_states(device_id: str) -> dict[str, dict]:
+    """Per session: last execution_state, and when the job ran.
+
+    The machine goes idle -> running while a file runs and running -> loaded
+    when the job ends, so the run lasts from the first "running" sample to the
+    first "loaded" sample after the last "running" one.
+    """
+    out: dict[str, dict] = {}
+    with connection() as conn:
+        last = conn.execute(
+            """SELECT r.session_id, r.execution_state FROM runtime_log r
+               JOIN (SELECT r2.session_id, MAX(r2.id) AS last_id FROM runtime_log r2
+                     JOIN sessions s ON s.session_id = r2.session_id
+                     WHERE s.device_id = ? AND r2.execution_state IS NOT NULL
+                     GROUP BY r2.session_id) m ON m.last_id = r.id""",
+            (device_id,),
+        ).fetchall()
+        runs = conn.execute(
+            """SELECT r.session_id, MIN(r.recorded_at), MAX(r.recorded_at) FROM runtime_log r
+               JOIN sessions s ON s.session_id = r.session_id
+               WHERE s.device_id = ? AND lower(r.execution_state) = 'running'
+               GROUP BY r.session_id""",
+            (device_id,),
+        ).fetchall()
+        for sid, started, last_running in runs:
+            end = conn.execute(
+                """SELECT MIN(recorded_at) FROM runtime_log WHERE session_id = ?
+                   AND lower(COALESCE(execution_state, '')) NOT IN ('', 'running', 'paused')
+                   AND recorded_at > ?""",
+                (sid, last_running),
+            ).fetchone()
+            seen = conn.execute(
+                "SELECT MAX(recorded_at) FROM runtime_log WHERE session_id = ?", (sid,)
+            ).fetchone()
+            out[sid] = {
+                "run_started_at": started,
+                # Normally the "loaded" sample; if samples stopped mid-run, the last one seen.
+                "run_ended_at": (end[0] if end and end[0] else None),
+                "last_seen_at": seen[0] if seen else last_running,
+            }
+    for sid, state in last:
+        out.setdefault(sid, {})["last_state"] = str(state or "").lower()
+    return out
+
+
 def session_device_id(session_id: str) -> str | None:
     """The machine a job belongs to, for per-company access checks."""
     with connection() as conn:

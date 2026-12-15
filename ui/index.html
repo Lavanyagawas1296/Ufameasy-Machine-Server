@@ -3991,7 +3991,7 @@
     }
     if (data.total_layers != null) totalLayers = Number(data.total_layers) || 0;
     if (data.current_layer != null && rtLayerText) {
-      rtLayerText.textContent = `Layer ${data.current_layer} / ${totalLayers || '--'}`;
+      rtLayerText.textContent = `Layer ${data.current_layer}`;
     }
 
     const isGas = normalizeBool(data.gas_enabled);
@@ -4459,9 +4459,18 @@
         const item = document.createElement('div');
         item.className = 'session-item';
         const sid = s.session_id || '';
-        const isLive = !liveMarked && machineOnline && String(s.status).toLowerCase() === 'running';
+        // Machine flow: idle -> running while the file runs, running -> loaded when it ends.
+        const lastState = String(s.last_state || '').toLowerCase();
+        // Live only while samples are still arriving (a run whose samples stopped is not live).
+        const fresh = s.last_seen_at && (Date.now() - new Date(s.last_seen_at)) < 2 * 60 * 1000;
+        const isLive = !liveMarked && machineOnline && lastState === 'running' && fresh;
         if (isLive) liveMarked = true;
-        const st = sessionStatusView(s.status, isLive);
+        const finished = !!s.run_ended_at;
+        const st = isLive ? { label: 'Running', cls: 'run' }
+          : finished ? { label: 'Completed', cls: 'on' }
+          : sessionStatusView(s.status, false);
+        const runStart = s.run_started_at || s.started_at;
+        const runEnd = s.run_started_at ? (s.run_ended_at || s.last_seen_at) : s.ended_at;
         const name = s.file_name && s.file_name.toLowerCase() !== 'unknown' ? s.file_name : 'No file selected';
         item.innerHTML = `
           <div class="session-header">
@@ -4470,8 +4479,7 @@
           </div>
           <div class="session-meta">
             <span>Started: <strong>${formatDateTime(s.started_at)}</strong></span>
-            <span>Duration: <strong>${isLive ? 'in progress' : formatDuration(s.started_at, s.ended_at)}</strong></span>
-            <span>Layers: <strong>${s.total_layers || '—'}</strong></span>
+            <span>Duration: <strong>${isLive ? 'in progress' : formatDuration(runStart, runEnd)}</strong></span>
           </div>
           <button class="session-view-btn" data-sid="${escapeHtml(sid)}">
             <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="vertical-align:middle;margin-right:4px;"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>

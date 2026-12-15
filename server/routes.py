@@ -905,13 +905,34 @@ async def view_logs(device_id: str, request: Request, limit: int = 1000):
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return {"logs": rows}
 
+# Project / CAD files are opened in UFAMeasy but never run on the machine.
+_NON_MACHINE_EXTENSIONS = {
+    ".fcstd", ".fcstd1", ".step", ".stp", ".stl", ".3mf", ".obj", ".iges", ".igs",
+    ".brep", ".brp", ".dxf", ".dwg", ".svg", ".amf", ".ply", ".json", ".txt",
+}
+
+
+def _is_machine_program(file_name: str | None) -> bool:
+    name = str(file_name or "").strip().lower()
+    dot = name.rfind(".")
+    return dot < 0 or name[dot:] not in _NON_MACHINE_EXTENSIONS
+
+
 @router.get("/sessions", dependencies=[Depends(_machine_dashboard)])
 def list_sessions(request: Request, device_id: str | None = None):
     device_id = device_id.strip() if device_id and device_id.strip() else None
     if device_id:
         _device_access(device_id, request)
         ran = db.session_ids_that_ran(device_id)
-        return [{**s, "ran": s["session_id"] in ran} for s in db.list_sessions(device_id)]
+        runs = db.job_run_states(device_id)
+        return [
+            {
+                **s,
+                "ran": s["session_id"] in ran and _is_machine_program(s.get("file_name")),
+                **runs.get(s["session_id"], {}),
+            }
+            for s in db.list_sessions(device_id)
+        ]
     allowed = current_user(request).allowed_device_ids()
     sessions = db.list_sessions(None)
     if allowed is None:
