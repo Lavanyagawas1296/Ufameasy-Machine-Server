@@ -35,6 +35,8 @@ RATE_LIMIT_PER_MIN = 240
 # One customer = one server install with a clean DB.
 # The device must be configured locally; it is never accepted from a request.
 CUSTOMER_DEVICE_ID = os.getenv("UFAM_CUSTOMER_DEVICE_ID", "").strip() or None
+# The one company with its own dashboard (customer_ui). Everyone else uses ui/.
+DASHBOARD_COMPANY = os.getenv("UFAM_DASHBOARD_COMPANY", "PGP Glass").strip()
 TELEMETRY_TZ = os.getenv("TELEMETRY_TZ", "Asia/Kolkata").strip() or "Asia/Kolkata"
 _telemetry_db_env = os.getenv("UFAM_TELEMETRY_DB", "").strip()
 TELEMETRY_DB_PATH = (
@@ -53,7 +55,14 @@ GZIP_MIN_SIZE = 500
 
 
 def machine_label(device_id: str) -> str:
-    return os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or "Machine 01"
+    """The machine's name from /admin; else CUSTOMER_MACHINE_LABEL; else its ID."""
+    from server import db
+
+    try:
+        name = db.device_name(device_id)
+    except Exception:
+        name = None
+    return name or os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or device_id or "Machine 01"
 
 
 DEFAULT_REPORT_MAX_DAYS = 366

@@ -1,3 +1,17 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light"><title>UFAMeasy Login</title><link rel="stylesheet" href="customer-assets/login.css?v=2"><script src="customer-assets/login.js?v=2" defer></script></head>
-<body><main><form id="loginForm"><h1>UFAMeasy</h1><p>Sign in to machine monitoring</p><label for="username">Username</label><input id="username" name="username" autocomplete="username" required autofocus><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required><button type="submit">Sign in</button><p id="error" role="alert"></p></form></main></body></html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light"><title>Sign in · UFAMeasy</title><link rel="stylesheet" href="customer-assets/login.css?v=5"><script src="customer-assets/login.js?v=5" defer></script></head>
+<body>
+<main>
+  <div class="brand"><img src="customer-assets/unnati.svg" alt="" width="26" height="29"><span>UFAMeasy</span></div>
+  <form id="loginForm">
+    <h1>Sign in</h1>
+    <label for="username">Username</label>
+    <input id="username" name="username" autocomplete="username" required autofocus>
+    <label for="password">Password</label>
+    <div class="field"><input id="password" name="password" type="password" autocomplete="current-password" required><button type="button" id="reveal" class="reveal" aria-controls="password" aria-pressed="false">Show</button></div>
+    <button type="submit" class="submit">Sign in</button>
+    <p id="error" role="alert"></p>
+  </form>
+  <p class="foot">Forgot your password? Ask your organisation's admin.</p>
+</main>
+</body></html>

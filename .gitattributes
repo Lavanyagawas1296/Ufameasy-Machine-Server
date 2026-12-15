@@ -1,0 +1,6 @@
+# Files used inside Linux containers must keep LF line endings,
+# even when checked out on Windows.
+Dockerfile text eol=lf
+docker-compose.yml text eol=lf
+deploy/** text eol=lf
+*.sh text eol=lf

@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UFAMeasy — Administration</title>
+<link rel="stylesheet" href="/admin-assets/admin.css?v=3">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">UFAMeasy <span>Administration</span></div>
+  <nav class="tabs" role="tablist">
+    <button type="button" class="tab is-active" data-tab="machines">Machines</button>
+    <button type="button" class="tab" data-tab="companies">Organisations</button>
+    <button type="button" class="tab" data-tab="users">Users</button>
+  </nav>
+  <div class="who"><span id="who">—</span><a href="/?view=machine">Machine dashboard</a><a href="/account">My password</a><form action="/logout" method="post"><button type="submit" class="ghost">Log out</button></form></div>
+</header>
+
+<main>
+  <p id="banner" class="banner" hidden></p>
+
+  <!-- ------------------------------------------------------------ machines -->
+  <section id="tab-machines" class="panel">
+    <div class="panel-head">
+      <h1>Machines</h1>
+      <button type="button" class="primary" id="addMachineBtn">Add machine</button>
+    </div>
+    <p class="hint">A machine must be registered here before it sends data. It
+      appears immediately, empty, until it first connects.</p>
+    <form id="machineForm" class="card form" hidden>
+      <h2>Register a machine</h2>
+      <div class="grid">
+        <label>Device ID
+          <input name="device_id" required minlength="3" maxlength="64"
+                 pattern="[a-z0-9][a-z0-9_\-]{2,63}" placeholder="device_014">
+          <small>Small letters, digits, <code>_ -</code>. This is also the machine's
+            MQTT username and its topic namespace — it cannot be changed later.</small>
+        </label>
+        <label>Friendly name
+          <input name="name" maxlength="100" placeholder="Acme Line 2">
+        </label>
+        <label>Organisation
+          <select name="company_id" required></select>
+        </label>
+        <label>Site
+          <input name="site" maxlength="100" value="Main Site">
+        </label>
+      </div>
+      <div class="actions">
+        <button type="submit" class="primary">Register</button>
+        <button type="button" class="ghost" data-close="machineForm">Cancel</button>
+      </div>
+    </form>
+    <table class="data">
+      <thead><tr><th>Name</th><th>Device ID</th><th>Organisation</th><th>Site</th><th>Enabled</th><th>Last seen</th><th></th></tr></thead>
+      <tbody id="machineRows"></tbody>
+    </table>
+  </section>
+
+  <!-- ----------------------------------------------------------- companies -->
+  <section id="tab-companies" class="panel" hidden>
+    <div class="panel-head">
+      <h1>Organisations</h1>
+      <button type="button" class="primary" id="addCompanyBtn">Add organisation</button>
+    </div>
+    <form id="companyForm" class="card form" hidden>
+      <h2>Add an organisation</h2>
+      <div class="grid">
+        <label>Organisation name
+          <input name="name" required minlength="2" maxlength="100" placeholder="Acme Ltd">
+          <small>Shown to the customer's own users. Use the exact legal name.</small>
+        </label>
+      </div>
+      <div class="actions">
+        <button type="submit" class="primary">Add</button>
+        <button type="button" class="ghost" data-close="companyForm">Cancel</button>
+      </div>
+    </form>
+    <table class="data">
+      <thead><tr><th>Organisation</th><th>Machines</th><th>Users</th><th>Created</th><th>Dashboards</th></tr></thead>
+      <tbody id="companyRows"></tbody>
+    </table>
+  </section>
+
+  <!-- --------------------------------------------------------------- users -->
+  <section id="tab-users" class="panel" hidden>
+    <div class="panel-head">
+      <h1>Users</h1>
+      <button type="button" class="primary" id="addUserBtn">Add user</button>
+    </div>
+    <p class="hint">Normally you create one <strong>customer_admin</strong> per
+      organisation. That admin then creates the organisation's viewers and
+      operators, and chooses which machines each may use, on their own page.</p>
+    <form id="userForm" class="card form" hidden>
+      <h2>Add a user</h2>
+      <div class="grid">
+        <label>Username
+          <input name="username" required minlength="3" maxlength="64" placeholder="acme_admin">
+          <small id="userNameHint">Avoid spaces: they are easy to mistype at login.</small>
+        </label>
+        <label>Password
+          <input name="password" type="text" required minlength="10" maxlength="256">
+          <small>At least 10 characters. Shown as text so you can copy it to the customer.</small>
+        </label>
+        <label>Role
+          <select name="role" required>
+            <option value="customer_admin">customer_admin — the organisation's admin: manages its users and machines</option>
+            <option value="customer_operator">customer_operator — sees and controls the machines its admin allows</option>
+            <option value="customer_viewer">customer_viewer — sees the machines its admin allows, read-only</option>
+            <option value="operator">operator — internal staff, all machines</option>
+            <option value="super_admin">super_admin — full administration</option>
+          </select>
+        </label>
+        <label>Organisation
+          <select name="company_id"></select>
+          <small>Required for customer roles; leave blank for internal staff.</small>
+        </label>
+        <label>Display name
+          <input name="display_name" maxlength="100">
+        </label>
+      </div>
+      <div class="actions">
+        <button type="submit" class="primary">Create</button>
+        <button type="button" class="ghost" data-close="userForm">Cancel</button>
+      </div>
+    </form>
+    <table class="data">
+      <thead><tr><th>Username</th><th>Role</th><th>Organisation</th><th>Active</th><th>Last login</th><th></th></tr></thead>
+      <tbody id="userRows"></tbody>
+    </table>
+  </section>
+</main>
+<!-- Password reset: an in-page dialog, so the new password can be shown,
+     copied and checked instead of typed blind into a browser prompt. -->
+<dialog id="pwDialog" class="dialog">
+  <form method="dialog" id="pwForm">
+    <h2>Reset password</h2>
+    <p class="dialog-sub">New password for <strong id="pwUser"></strong>.</p>
+    <label>New password
+      <input id="pwValue" name="password" type="text" required minlength="10" maxlength="256" autocomplete="off">
+      <small>At least 10 characters. Shown as text so you can copy it to the user.</small>
+    </label>
+    <p class="dialog-warn">The password is stored only as a hash. Copy it now —
+      it cannot be read back later.</p>
+    <div class="actions">
+      <button type="button" class="ghost" id="pwGenerate">Generate</button>
+      <button type="button" class="ghost" id="pwCopy">Copy</button>
+      <span class="spacer"></span>
+      <button type="button" class="ghost" id="pwCancel">Cancel</button>
+      <button type="submit" class="primary">Set password</button>
+    </div>
+  </form>
+</dialog>
+<!-- Rename a machine or move it to another organisation. -->
+<dialog id="editDialog" class="dialog">
+  <form method="dialog" id="editForm">
+    <h2>Rename or move</h2>
+    <p class="dialog-sub">Machine <strong id="editDevice"></strong>.</p>
+    <div class="grid">
+      <label>Name <input id="editName" required maxlength="100"></label>
+      <label>Organisation <select id="editCompany" name="company_id" required></select></label>
+      <label>Site <input id="editSite" maxlength="100"></label>
+    </div>
+    <p class="dialog-warn">Moving a machine gives the new organisation its whole
+      history.</p>
+    <div class="actions">
+      <span class="spacer"></span>
+      <button type="button" class="ghost" id="editCancel">Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+<!-- A machine password, shown once. -->
+<dialog id="secretDialog" class="dialog">
+  <h2>Machine ready</h2>
+  <p class="dialog-sub">On the machine PC, enter these in UFAMeasy's <strong>Connect Machine</strong> window.
+    The machine can connect straight away.</p>
+  <div class="secret-row">
+    <span class="secret-label">Device ID</span>
+    <input id="secretDevice" readonly spellcheck="false">
+    <button type="button" class="ghost" data-copy="secretDevice">Copy</button>
+  </div>
+  <div class="secret-row">
+    <span class="secret-label">Password</span>
+    <input id="secretPassword" readonly spellcheck="false">
+    <button type="button" class="ghost" data-copy="secretPassword">Copy</button>
+  </div>
+  <details class="secret-more">
+    <summary>Setting up with a .env file instead</summary>
+    <textarea id="secretValue" rows="7" readonly spellcheck="false"></textarea>
+    <div class="actions"><button type="button" class="ghost" data-copy="secretValue">Copy .env lines</button></div>
+  </details>
+  <p class="dialog-warn">Shown only now. If the password is lost, use "Rotate password".</p>
+  <div class="actions">
+    <small id="secretCopied"></small>
+    <span class="spacer"></span>
+    <button type="button" class="primary" id="secretClose">Done</button>
+  </div>
+</dialog>
+<script src="/admin-assets/admin.js?v=5"></script>
+</body>
+</html>

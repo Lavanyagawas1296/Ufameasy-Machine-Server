@@ -1,0 +1,13 @@
+# Mosquitto topic ACL (enabled in mosquitto.conf).
+# Machine accounts are named after their device id (docs/HANDOVER.md section 4),
+# so %u limits each machine to its own ufameasy/<device_id>/... topics: it
+# cannot read or send another machine's commands, spoof its data, or publish
+# the legacy unscoped ufameasy/session/reset (which would clear every machine).
+# Machines must publish the reset as ufameasy/<device_id>/session/reset.
+
+# Server account: all machine topics.
+user server
+topic readwrite ufameasy/#
+
+# Every other account: its own device namespace only.
+pattern readwrite ufameasy/%u/#

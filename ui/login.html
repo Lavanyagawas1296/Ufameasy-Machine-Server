@@ -11,6 +11,12 @@
     input, button { box-sizing: border-box; width: 100%; padding: 10px; border-radius: 6px; font: inherit; }
     input { border: 1px solid #315c79; background: #07192b; color: #fff; } button { margin-top: 20px; border: 0; background: #25b9f0; color: #00131f; font-weight: 700; cursor: pointer; }
     #error { min-height: 18px; margin: 12px 0 0; color: #ff8d8d; font-size: 13px; }
+    .field { position: relative; }
+    .field input { padding-right: 58px; }
+    .reveal { position: absolute; top: 0; right: 0; width: auto; height: 100%; margin: 0; padding: 0 10px;
+              border: 0; border-radius: 0 6px 6px 0; background: none; color: #8fc7e8; font-size: 12px;
+              font-weight: 600; cursor: pointer; }
+    .reveal:hover { color: #25b9f0; }
   </style>
 </head>
 <body>
@@ -19,27 +25,62 @@
     <label for="username">Username</label>
     <input id="username" name="username" autocomplete="username" required autofocus>
     <label for="password">Password</label>
-    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <div class="field">
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="button" id="reveal" class="reveal" aria-controls="password" aria-pressed="false">Show</button>
+    </div>
     <button type="submit">Sign in</button>
     <p id="error" role="alert"></p>
   </form>
   <script>
+    const passwordInput = document.getElementById("password");
+    const reveal = document.getElementById("reveal");
+    reveal.addEventListener("click", () => {
+      const shown = passwordInput.type === "text";
+      passwordInput.type = shown ? "password" : "text";
+      reveal.textContent = shown ? "Show" : "Hide";
+      reveal.setAttribute("aria-pressed", String(!shown));
+      passwordInput.focus();
+    });
+
     document.getElementById("loginForm").addEventListener("submit", async (event) => {
       event.preventDefault();
       const form = event.currentTarget;
       const error = document.getElementById("error");
       error.textContent = "";
-      const response = await fetch("/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify({ username: form.username.value, password: form.password.value })
-      });
-      if (!response.ok) {
-        error.textContent = "Invalid username or password.";
+      let response;
+      try {
+        response = await fetch("/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          // Trailing spaces are invisible in the field but change the username.
+          body: JSON.stringify({ username: form.username.value.trim(), password: form.password.value })
+        });
+      } catch {
+        error.textContent = "Cannot reach the server. Check your connection and try again.";
         return;
       }
-      window.location.replace("/");
+      if (response.ok) {
+        // Administrators land on the console, everyone else on the dashboard.
+        const body = await response.json().catch(() => ({}));
+        window.location.replace(body.redirect || "/");
+        return;
+      }
+      if (response.status === 429) {
+        // Say so, or the correct password reads as wrong for the whole lockout.
+        const seconds = Number(response.headers.get("Retry-After") || 0);
+        const minutes = Math.ceil(seconds / 60);
+        error.textContent = seconds
+          ? `Too many failed attempts. Try again in about ${minutes} minute${minutes === 1 ? "" : "s"}.`
+          : "Too many failed attempts. Try again shortly.";
+        return;
+      }
+      if (response.status >= 500) {
+        error.textContent = "The server had a problem signing you in. Try again in a moment.";
+        return;
+      }
+      error.textContent = "Invalid username or password.";
     });
   </script>
 </body>

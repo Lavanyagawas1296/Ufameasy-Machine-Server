@@ -30,6 +30,11 @@ class TestIngestEvents(unittest.TestCase):
         self.saved_key = os.environ.get("UFAM_INGEST_KEY")
         config.TELEMETRY_DB_PATH = Path(self._tmpdir.name) / "telemetry.u5d"
         os.environ["UFAM_INGEST_KEY"] = "test-ingest-secret"
+        # These cover the legacy fleet-wide key, which the server now accepts
+        # only when it is explicitly switched on. Per-machine credentials are
+        # covered by DeviceCredentialTests in tests/test_rbac.py.
+        self.saved_legacy = os.environ.get("UFAM_ALLOW_LEGACY_INGEST_KEY")
+        os.environ["UFAM_ALLOW_LEGACY_INGEST_KEY"] = "1"
         ingest_routes._RATE_BUCKETS.clear()
         self.client = TestClient(app)
 
@@ -39,6 +44,10 @@ class TestIngestEvents(unittest.TestCase):
             os.environ.pop("UFAM_INGEST_KEY", None)
         else:
             os.environ["UFAM_INGEST_KEY"] = self.saved_key
+        if self.saved_legacy is None:
+            os.environ.pop("UFAM_ALLOW_LEGACY_INGEST_KEY", None)
+        else:
+            os.environ["UFAM_ALLOW_LEGACY_INGEST_KEY"] = self.saved_legacy
         self._tmpdir.cleanup()
 
     def _sample_event(self, idx: int) -> dict:
@@ -88,6 +97,17 @@ class TestIngestEvents(unittest.TestCase):
         )
         self.assertEqual(resp_unset.status_code, 503)
 
+    def test_the_shared_key_is_off_by_default(self) -> None:
+        """Without the opt-in, the fleet-wide key no longer authenticates."""
+        os.environ.pop("UFAM_ALLOW_LEGACY_INGEST_KEY", None)
+        resp = self.client.post(
+            "/api/ingest/events",
+            json={"events": [self._sample_event(1)]},
+            headers={"X-API-Key": "test-ingest-secret"},
+        )
+        self.assertEqual(resp.status_code, 401)
+        self.assertIn("Bearer", resp.json()["detail"])
+
     def test_over_500_events_returns_413(self) -> None:
         events = [self._sample_event(i) for i in range(501)]
         resp = self.client.post(
@@ -97,9 +117,7 @@ class TestIngestEvents(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 413)
 
-    def test_real_app_customer_mode_allows_ingest_and_protects_overview(self) -> None:
-        saved_customer_mode = main.CUSTOMER_MODE
-        main.CUSTOMER_MODE = True
+    def test_real_app_allows_ingest_and_protects_overview(self) -> None:
         try:
             real_client = TestClient(main.app)
             ingest_resp = real_client.post(
@@ -113,4 +131,4 @@ class TestIngestEvents(unittest.TestCase):
             overview_resp = real_client.get("/api/customer/overview")
             self.assertEqual(overview_resp.status_code, 401)
         finally:
-            main.CUSTOMER_MODE = saved_customer_mode
+            pass

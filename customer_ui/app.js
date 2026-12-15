@@ -2,7 +2,83 @@
 
 // ---------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
-const api = (path) => `api/customer/${path}`;
+const DEVICE_STORAGE_KEY = "ufameasy.customer.device";
+// The machine this page is showing: the ?device_id= in the URL, else the one
+// picked last time. The server still checks it belongs to this account, so a
+// stale value simply 404s and we fall back to the account's first machine.
+const deviceParam = new URLSearchParams(location.search).get("device_id")
+  || (() => { try { return localStorage.getItem(DEVICE_STORAGE_KEY); } catch { return null; } })();
+// api("logs", "limit=50") -> api/customer/logs?limit=50&device_id=...
+const api = (path, query = "") => {
+  const parts = [query, deviceParam ? `device_id=${encodeURIComponent(deviceParam)}` : ""].filter(Boolean);
+  return `api/customer/${path}${parts.length ? "?" + parts.join("&") : ""}`;
+};
+
+// ------------------------------------------------------------ header links
+// Only the pages this account really has: the machine dashboard (if its
+// organisation has it), the organisation console and own password (admins).
+fetch("api/me", { credentials: "same-origin" })
+  .then((res) => (res.ok ? res.json() : null))
+  .then((me) => {
+    if (!me) return;
+    const perms = me.permissions || [];
+    const admin = perms.includes("manage_users") || perms.includes("manage_company_machines");
+    if ($("machineDashLink")) $("machineDashLink").hidden = !me.machine_dashboard;
+    if ($("orgConsoleLink")) $("orgConsoleLink").hidden = !perms.includes("manage_company_machines") || perms.includes("manage_users");
+    if ($("ownPasswordLink")) $("ownPasswordLink").hidden = !admin;
+  })
+  .catch(() => {});
+
+// ------------------------------------------------------------ machine picker
+async function initMachinePicker() {
+  const select = $("machineSelect");
+  if (!select) return;
+  let data;
+  try {
+    const res = await fetch(api("machines"), { credentials: "same-origin" });
+    if (res.status === 404 && deviceParam) {
+      // A machine this account cannot see (picked by another login on this
+      // browser, or an old link): forget it and show the account's own.
+      try { localStorage.removeItem(DEVICE_STORAGE_KEY); } catch { /* private mode */ }
+      const params = new URLSearchParams(location.search);
+      params.delete("device_id");
+      const query = params.toString();
+      location.replace(location.pathname + (query ? "?" + query : "") + location.hash);
+      return;
+    }
+    if (!res.ok) return;
+    data = await res.json();
+  } catch { return; }
+  const machines = (data && data.machines) || [];
+  const selected = (data && data.selected) || deviceParam;
+  if (selected) {
+    try { localStorage.setItem(DEVICE_STORAGE_KEY, selected); } catch { /* private mode */ }
+  }
+  const current = machines.find((m) => m.device_id === selected);
+  if (current) {
+    setText("machineName", current.name);
+    const mobile = $("mobileMachineName");
+    if (mobile) mobile.textContent = current.name;
+  }
+  // One machine needs no picker: the name alone is clearer.
+  if (machines.length < 2) return;
+  clear(select);
+  for (const m of machines) {
+    const label = m.status === "provisioned" ? `${m.name} (waiting)` : m.name;
+    select.append(el("option", { value: m.device_id, text: label }));
+  }
+  select.value = selected || machines[0].device_id;
+  select.hidden = false;
+  $("machineName").hidden = true;
+  select.addEventListener("change", () => {
+    const next = select.value;
+    try { localStorage.setItem(DEVICE_STORAGE_KEY, next); } catch { /* private mode */ }
+    // Reload with the machine in the URL so every panel refetches for it.
+    const params = new URLSearchParams(location.search);
+    params.set("device_id", next);
+    location.search = params.toString();
+  });
+}
 const TZ = "Asia/Kolkata";
 const MAX_RUN_ROWS = 15;          // on-screen job history collapses after 15 runs until "Show all runs" is clicked
 const TIMELINE_ROW_DAYS = 7;      // longer periods are drawn as one bar per day
@@ -111,8 +187,8 @@ function setActionsEnabled(enabled) {
 
 function updateDownloadLinks() {
   const query = reportQuery();
-  $("downloadPdf").href = `${api("report/usage.pdf")}?${query}`;
-  $("downloadCsv").href = `${api("report/jobs.csv")}?${query}`;
+  $("downloadPdf").href = api("report/usage.pdf", query);
+  $("downloadCsv").href = api("report/jobs.csv", query);
 }
 
 function setLoading(on) {
@@ -180,7 +256,7 @@ async function loadReport({ quiet = false } = {}) {
   if (!quiet) { reportError(); setLoading(true); }
   updateDownloadLinks();
   try {
-    const response = await request(`${api("report")}?${reportQuery()}`, { signal: controller.signal });
+    const response = await request(api("report", reportQuery()), { signal: controller.signal });
     if (seq !== R.seq || needsLogin(response)) return;
     if (response.status === 400) {
       reportError(`This period cannot be shown. Choose up to ${R.maxPeriodDays} days, ending today or earlier.`);
@@ -326,17 +402,56 @@ function renderKpis(d) {
 
 // ---------------------------------------------------------------- parts by mould
 // Shown exactly as UFAMeasy counts them (server: production_report in customer_report.py).
+// One row per mould with its count; clicking it lists every run (newest
+// first): when, who, its status, what it hardened and its run time.
+const ENTRY_STATE = { complete: "Completed", partial: "Partial", in_progress: "In progress" };
+const openMoulds = new Set();   // kept open across the automatic refresh
+
+function hardenedText(entry) {
+  const parts = [];
+  if (entry.faces) parts.push(plural(entry.faces, "face"));
+  if (entry.edges) parts.push(plural(entry.edges, "edge"));
+  if (entry.cavity) parts.push(entry.cavity === 1 ? "Cavity" : `${entry.cavity} cavities`);
+  return parts.join(" · ") || "—";
+}
+
 function renderParts(d) {
   const box = $("partsList"), p = d.production || { parts: 0, moulds: [] };
+  const showOperator = d.operator_visible !== false;
   clear(box);
   for (const mould of p.moulds) {
-    box.append(el("div", { class: "part-row" }, [
-      el("span", { class: "part-row-name", text: mould.mould }),
-      el("strong", { text: plural(mould.parts, "part") }),
+    const key = mould.mould.toLowerCase();
+    const open = openMoulds.has(key);
+    const head = ["Time", ...(showOperator ? ["Operator"] : []), "Status", "Hardened", "Run time"];
+    const rows = (mould.entries || []).map((entry) => el("tr", {}, [
+      el("td", { class: "nowrap", "data-label": "Time", text: entry.counted_at ? fmtDateTime(new Date(entry.counted_at)) : "—" }),
+      ...(showOperator ? [el("td", { "data-label": "Operator", text: entry.operator && entry.operator !== "—" ? entry.operator : "—" })] : []),
+      el("td", { "data-label": "Status" }, [el("span", { class: `entry-state state-${entry.state}`, text: ENTRY_STATE[entry.state] || entry.state })]),
+      el("td", { "data-label": "Hardened", text: hardenedText(entry) }),
+      el("td", { class: "nowrap", "data-label": "Run time", text: duration(entry.run_seconds) }),
     ]));
+    const runs = el("div", { class: "mould-runs" }, [
+      el("table", { class: "runs-table" }, [
+        el("thead", {}, [el("tr", {}, head.map((h) => el("th", { text: h })))]),
+        el("tbody", {}, rows),
+      ]),
+    ]);
+    runs.hidden = !open;
+    const button = el("button", { type: "button", class: "mould-row", "aria-expanded": String(open) }, [
+      el("span", { class: "mould-chevron", "aria-hidden": "true", text: "›" }),
+      el("span", { class: "part-row-name", text: mould.mould }),
+      el("strong", { class: "mould-count", text: plural(mould.parts, "part") }),
+    ]);
+    button.addEventListener("click", () => {
+      const now = runs.hidden;
+      runs.hidden = !now;
+      button.setAttribute("aria-expanded", String(now));
+      if (now) openMoulds.add(key); else openMoulds.delete(key);
+    });
+    box.append(el("div", { class: "part-mould" }, [button, runs]));
   }
   $("partsEmpty").hidden = p.moulds.length > 0;
-  setText("partsHint", "");
+  setText("partsHint", p.parts ? `${plural(p.parts, "part")} in this period` : "");
 }
 
 const STATE_LABELS = { running: "Running", paused: "Paused", idle: "Idle", off: "Off" };
@@ -599,12 +714,12 @@ async function viewFile(name, trigger) {
   setText("fileModalTitle", name);
   setText("filePreview", "Loading preview…");
   setText("filePreviewMeta", "");
-  $("downloadPreviewFile").href = `${api("files/download")}?name=${encodeURIComponent(name)}`;
+  $("downloadPreviewFile").href = api("files/download", `name=${encodeURIComponent(name)}`);
   $("downloadPreviewFile").setAttribute("download", name);
   $("closeFileModal").onclick = () => { modal.close(); trigger.focus(); };
   modal.showModal();
   try {
-    const response = await request(`${api("files/view")}?name=${encodeURIComponent(name)}&lines=500`);
+    const response = await request(api("files/view", `name=${encodeURIComponent(name)}&lines=500`));
     if (needsLogin(response)) return;
     if (!response.ok) throw new Error();
     const data = await response.json();
@@ -635,7 +750,7 @@ function logParams(cursor = "") {
   return p;
 }
 function logsError(message = "") { $("logsError").hidden = !message; $("logsError").textContent = message; }
-function updateLogsDownload() { $("downloadLogs").href = `${api("logs/download")}?${logParams()}`; }
+function updateLogsDownload() { $("downloadLogs").href = api("logs/download", logParams()); }
 function customLogsValid() { const f = $("logsFrom").value, t = $("logsTo").value; return f && t && new Date(f) <= new Date(t); }
 
 async function loadLogs(append = false) {
@@ -647,7 +762,7 @@ async function loadLogs(append = false) {
   logsError();
   updateLogsDownload();
   try {
-    const response = await request(`${api("logs")}?${logParams(append ? L.cursor : "")}`, { signal: controller.signal });
+    const response = await request(api("logs", logParams(append ? L.cursor : "")), { signal: controller.signal });
     if (seq !== L.seq || needsLogin(response)) return;
     if (!response.ok) throw new Error();
     const rows = await response.json();
@@ -742,7 +857,7 @@ function scheduleReconnect() {
 function connectLive() {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   try {
-    const socket = new WebSocket(`${scheme}://${location.host}/ws`);
+    const socket = new WebSocket(`${scheme}://${location.host}/ws${location.search}`);
     socket.onopen = () => {
       wsBackoffMs = 2000;
       if (wsReconnect) { wsReconnect = false; refreshOverviewOnce(); }
@@ -815,3 +930,4 @@ document.addEventListener("visibilitychange", () => {
 });
 connectLive();
 route();
+initMachinePicker();

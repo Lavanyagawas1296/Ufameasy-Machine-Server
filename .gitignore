@@ -13,4 +13,21 @@ server/data/
 tests/network_report/har/
 tests/network_report/raw/
 tests/network_report/screenshots/
-tests/network_report/sandbox/
+tests/network_report/sandbox
+
+/docs/**
+
+# Runtime output and local test databases (never commit)
+*.log
+*.u5d
+*.u5d-shm
+*.u5d-wal
+forwarder_state.json
+# Office lock files
+~$*
+tools/forwarder.env
+
+# Docker deployment secrets / local config
+deploy/mosquitto/passwd
+deploy/mediamtx/mediamtx.yml
+backups/

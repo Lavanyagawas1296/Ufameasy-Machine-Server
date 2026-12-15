@@ -1,0 +1,37 @@
+# Starting point for deploy/mediamtx/mediamtx.yml (docs/HANDOVER.md section 5).
+# Prefer copying the tested config from the test PC and applying these values.
+logLevel: info
+
+# Machines publish here over Tailscale:
+#   rtsp://<publisher user>:<pass>@<VPS Tailscale IP>:8554/machines/<device_id>/main
+rtspAddress: :8554
+
+# WebRTC for staff browsers on Tailscale.
+webrtcAddress: :8889
+webrtcLocalUDPAddress: :8189
+webrtcAdditionalHosts: [REPLACE_WITH_VPS_TAILSCALE_IP]
+
+# HLS for https viewers, relayed by the server (/api/media/devices/<id>/hls/...).
+hlsAddress: :8888
+
+# Path status for the server only (port not published).
+api: yes
+apiAddress: :9997
+
+authMethod: internal
+authInternalUsers:
+  # Machines: publish only.
+  - user: publisher
+    pass: REPLACE_WITH_PUBLISH_PASSWORD
+    permissions:
+      - action: publish
+  # Viewers (browsers via WebRTC/HLS) and the server's API checks.
+  - user: any
+    pass:
+    permissions:
+      - action: read
+      - action: playback
+      - action: api
+
+paths:
+  all_others:

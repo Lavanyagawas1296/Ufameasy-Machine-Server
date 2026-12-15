@@ -1,8 +1,12 @@
-"""Single-user cookie authentication for the browser dashboard."""
+"""Browser authentication helpers.
+
+Login sessions and roles live in ``server.security``; this module keeps the
+``require_auth`` dependency used across routes and the machine-control unlock
+(a second password, required before sending commands to a machine).
+"""
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 from collections import deque
 import hmac
 import logging
@@ -16,9 +20,9 @@ from jwt.exceptions import ExpiredSignatureError, InvalidTokenError
 from pydantic import BaseModel
 
 
-AUTH_COOKIE_NAME = "ufam_auth"
+from server.security import AUTH_COOKIE_NAME, authenticate_token, session_idle_seconds
+
 CONTROL_COOKIE_NAME = "ufam_control"
-TOKEN_LIFETIME_HOURS = 8
 logger = logging.getLogger(__name__)
 _unlock_failures: dict[tuple[str, str], deque[float]] = {}
 _unlock_failures_lock = threading.Lock()
@@ -44,19 +48,6 @@ def validate_jwt_secret() -> None:
 
 def cookie_secure() -> bool:
     return os.getenv("UFAM_COOKIE_SECURE", "false").lower() in {"1", "true", "yes", "on"}
-
-
-def credentials_match(username: str, password: str) -> bool:
-    expected_user = os.getenv("UFAM_USER", "")
-    expected_password = os.getenv("UFAM_PASS", "")
-    user_matches = hmac.compare_digest(username, expected_user)
-    password_matches = hmac.compare_digest(password, expected_password)
-    return bool(expected_user and expected_password) and user_matches and password_matches
-
-
-def create_access_token(username: str) -> str:
-    expires_at = datetime.now(timezone.utc) + timedelta(hours=TOKEN_LIFETIME_HOURS)
-    return jwt.encode({"sub": username, "exp": expires_at}, jwt_secret(), algorithm="HS256")
 
 
 def _control_idle_seconds() -> int:
@@ -114,7 +105,24 @@ def require_control(control_token: str | None, username: str) -> dict:
     return session
 
 
-def refresh_control_cookie(response, session: dict) -> int:
+def request_is_https(request) -> bool:
+    """True when the browser used https, directly or via a trusted proxy."""
+    forwarded = ""
+    if os.getenv("TRUST_PROXY_HEADERS") == "1":
+        forwarded = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+    return request.url.scheme == "https" or forwarded == "https"
+
+
+def cookie_secure_for(request=None) -> bool:
+    """Secure flag for a cookie: forced by UFAM_COOKIE_SECURE, else per request.
+
+    Per request lets the same server set Secure cookies for the https
+    (Cloudflare) site while staff on plain-http Tailscale can still log in.
+    """
+    return cookie_secure() or (request is not None and request_is_https(request))
+
+
+def refresh_control_cookie(response, session: dict, request=None) -> int:
     token, expires_at = create_control_token(session["username"], session["absolute_expires_at"])
     response.set_cookie(
         key=CONTROL_COOKIE_NAME,
@@ -122,7 +130,7 @@ def refresh_control_cookie(response, session: dict) -> int:
         max_age=max(0, expires_at - int(time.time())),
         httponly=True,
         samesite="strict",
-        secure=cookie_secure(),
+        secure=cookie_secure_for(request),
         path="/",
     )
     return expires_at
@@ -153,13 +161,8 @@ def clear_failed_control_unlocks(username: str, client_ip: str) -> None:
 
 
 def require_auth(ufam_auth: str | None = Cookie(default=None)) -> str:
-    if not ufam_auth:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    try:
-        payload = jwt.decode(ufam_auth, jwt_secret(), algorithms=["HS256"])
-        username = payload.get("sub")
-        if not isinstance(username, str) or not username:
-            raise InvalidTokenError("Missing subject")
-        return username
-    except (ExpiredSignatureError, InvalidTokenError):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired session") from None
+    """Dependency: a valid login session; returns the username."""
+    user = authenticate_token(ufam_auth)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired session")
+    return user.username

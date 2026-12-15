@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -186,8 +187,10 @@ class RMCPhase6ATests(unittest.IsolatedAsyncioTestCase):
 
         # Try to delete file while in flight
         admin = Principal("admin-user", "admin")
-        with self.assertRaises(HTTPException) as ctx:
-            delete_rmc_file(file_id, admin)
+        request = SimpleNamespace()
+        staff = patch("server.routes.current_user", return_value=SimpleNamespace(is_internal=True))
+        with staff, self.assertRaises(HTTPException) as ctx:
+            delete_rmc_file(file_id, request, admin)
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertEqual(ctx.exception.detail["reason_code"], "INVALID_STATE")
 
@@ -202,7 +205,8 @@ class RMCPhase6ATests(unittest.IsolatedAsyncioTestCase):
             "status": "done",
             "ts": datetime.now(timezone.utc).isoformat(),
         })
-        del_result = delete_rmc_file(file_id, admin)
+        with staff:
+            del_result = delete_rmc_file(file_id, request, admin)
         self.assertEqual(del_result["deleted"], file_id)
         self.assertIsNone(db.get_rmc_server_file(file_id))
 

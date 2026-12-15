@@ -11,7 +11,6 @@ import csv
 import ftplib
 import io
 import json
-import math
 import mimetypes
 import os
 import posixpath
@@ -37,7 +36,6 @@ from server.media_gateway import (
     open_hls_upstream,
     playback_for_host,
     stream_for,
-    stream_provider,
     valid_hls_file,
 )
 from server import db
@@ -48,14 +46,56 @@ from server.auth import (
     require_auth,
     require_control,
 )
-from server.rmc_auth import Principal, require_role, resolve_principal
+from server.rmc_auth import Principal, require_role
 from server.rmc_service import rmc_service
+from server.security import (
+    CONTROL_MACHINE,
+    VIEW_MACHINE_DASHBOARD,
+    VIEW_MAIN_DASHBOARD,
+    current_user,
+    require_permission,
+)
 
 router = APIRouter()
 
+# The machine dashboard is open to customers too, so this permission alone says
+# only "may look at a machine dashboard". Which machines is decided per request
+# by _device_access / _session_access below: a customer sees its own company's
+# machines and gets 404 for anything else.
+# The signed machine download route below deliberately requires neither.
+_machine_dashboard = require_permission(VIEW_MACHINE_DASHBOARD)
+# Internal staff only: server-wide views that are not about one machine.
+_main_dashboard = require_permission(VIEW_MAIN_DASHBOARD)
+# Anything that acts on a machine. Customer admins are scoped to their own
+# company by _device_access; customer viewers never get this permission.
+_control = require_permission(CONTROL_MACHINE)
 
-def _rmc_principal(authorization: str | None = Header(default=None)) -> Principal:
-    return resolve_principal(authorization)
+
+def _device_access(device_id: str, request: Request) -> str:
+    """Fail unless the signed-in user may see *device_id*.
+
+    404 rather than 403: a customer must not be able to discover that another
+    company's machine exists by probing ids.
+    """
+    if not current_user(request).can_access_device(device_id):
+        raise HTTPException(status_code=404, detail="Device not found")
+    return device_id
+
+
+def _session_access(session_id: str, request: Request) -> str:
+    """Fail unless the signed-in user may see the machine this job ran on."""
+    user = current_user(request)
+    if user.allowed_device_ids() is None:
+        return session_id
+    device_id = db.session_device_id(session_id)
+    if device_id is None or not user.can_access_device(device_id):
+        raise HTTPException(status_code=404, detail="Session not found")
+    return session_id
+
+
+def _rmc_principal(request: Request) -> Principal:
+    user = current_user(request)
+    return Principal(user.username, user.rmc_role)
 
 REMOTE_LOG_PATH = "ufameasy_sys.csv"
 FTP_PORT = 2121
@@ -102,6 +142,38 @@ def _parse_telemetry_timestamp(value: str) -> datetime | None:
     return None
 
 
+def _machine_hours(device_id: str) -> float | None:
+    """Hours reported by the machine itself (RMC state).
+
+    The odometer file is the odometer of the one machine whose PC this server
+    runs on, and it carries no device id. Falling back to it on a server that
+    hosts several machines showed every machine the same figure -- including
+    machines of other companies -- so it is used only on a single-machine,
+    on-premise install (the SQLite fallback). A machine that has not reported
+    its hours yet returns None, and the dashboard shows a dash.
+    """
+    reported = state.get_rmc_state(device_id).get("machine_hours")
+    try:
+        if reported is not None:
+            return float(reported)
+    except (TypeError, ValueError):
+        pass
+    if db.using_postgres():
+        return None
+    # Legacy SQLite telemetry has no device_id column. Its on-disk odometer is
+    # safe only when it can be tied to this one machine; never reuse it for a
+    # different machine selected in a shared dashboard.
+    from server import customer_config
+    configured_device = customer_config.CUSTOMER_DEVICE_ID
+    if configured_device and configured_device != device_id:
+        return None
+    if not configured_device:
+        device_ids = [row["device_id"] for row in db.list_devices()]
+        if len(device_ids) != 1 or device_ids[0] != device_id:
+            return None
+    return _machine_hours_from_odometer()
+
+
 def _machine_hours_from_odometer() -> float | None:
     """Use the same persisted source/formula as OdometerManager.get_metrics()."""
     try:
@@ -111,28 +183,44 @@ def _machine_hours_from_odometer() -> float | None:
         return None
 
 
-def _count_finished_jobs(db_path: Path, window: timedelta, *, now: datetime | None = None) -> int | None:
-    """Count start -> stopped/completed pairs whose end is inside *window*."""
-    if not db_path.is_file():
-        return None
+def _count_finished_jobs(
+    db_path: Path | None, window: timedelta, *, now: datetime | None = None, device_id: str | None = None,
+) -> int | None:
+    """Count start -> stopped/completed pairs whose end is inside *window*.
+
+    *db_path* None reads the server telemetry store (PostgreSQL or
+    UFAM_TELEMETRY_DB); a path reads that SQLite file directly.
+    """
+    sql = "SELECT id, timestamp, payload FROM telemetry_events WHERE event_type = ?"
+    params: tuple = (_PRINT_JOB_EVENT_TYPE,)
+    # Only the PostgreSQL store records which machine sent each event.
+    if db_path is None and device_id and db.using_postgres():
+        sql += " AND device_id = ?"
+        params += (device_id,)
+    sql += " ORDER BY id ASC"
     conn = None
     try:
-        conn = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=2)
-        rows = conn.execute(
-            """
-            SELECT id, timestamp, json_extract(payload, '$.status') AS status
-            FROM telemetry_events
-            WHERE event_type = ?
-              AND json_extract(payload, '$.status') IN (?, ?, ?)
-            ORDER BY id ASC
-            """,
-            (_PRINT_JOB_EVENT_TYPE, _JOB_START_STATUS, *_JOB_END_STATUSES),
-        ).fetchall()
-    except (sqlite3.DatabaseError, OSError):
+        if db_path is None:
+            conn = db.get_telemetry_conn(readonly=True)
+        else:
+            if not db_path.is_file():
+                return None
+            conn = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=2)
+        raw_rows = conn.execute(sql, params).fetchall()
+    except (OSError, *db.DBError):
         return None
     finally:
         if conn is not None:
             conn.close()
+
+    rows = []
+    for _, timestamp, payload in raw_rows:
+        try:
+            status = json.loads(payload).get("status") if payload else None
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if status == _JOB_START_STATUS or status in _JOB_END_STATUSES:
+            rows.append((None, timestamp, status))
 
     cutoff = (now or datetime.now()) - window
     open_starts = 0
@@ -166,6 +254,12 @@ def _download_log_bytes(ip: str, port: int) -> bytes:
 
 
 def _local_telemetry_db_path() -> Path | None:
+    # On a VPS the telemetry DB is the one the machines' cloud forwarder fills through
+    # /api/ingest/events (UFAM_TELEMETRY_DB); on a machine PC it is UFAMeasy's own.
+    from server import customer_config
+
+    if customer_config.TELEMETRY_DB_PATH.is_file():
+        return customer_config.TELEMETRY_DB_PATH
     for filename in LOCAL_TELEMETRY_DB_NAMES:
         path = LOCAL_TELEMETRY_DIR / filename
         if path.is_file():
@@ -206,13 +300,39 @@ def _rows_to_csv_bytes(rows: list[dict]) -> bytes:
     return output.getvalue().encode("utf-8")
 
 
-def _local_log_rows(limit: int | None = None) -> list[dict] | None:
+def _postgres_log_rows(device_id: str, limit: int | None = None) -> list[dict]:
+    """Return only the telemetry records that belong to one machine."""
+    query = "SELECT * FROM telemetry_events WHERE device_id = ? ORDER BY id DESC"
+    params: tuple = (device_id,)
+    if limit is not None:
+        query += " LIMIT ?"
+        params = (device_id, limit)
+    try:
+        with db.connection() as conn:
+            return [dict(row) for row in conn.execute(query, params).fetchall()]
+    except db.DBError as exc:
+        raise LogFetchError(503, f"Telemetry database unavailable: {exc}") from exc
+
+
+def _local_log_rows(device_id: str, limit: int | None = None) -> list[dict] | None:
+    if db.using_postgres():
+        return _postgres_log_rows(device_id, limit)
+    # A legacy local telemetry database has no device id on its records. Do
+    # not show those records for an arbitrary dashboard selection.
+    from server import customer_config
+    configured_device = customer_config.CUSTOMER_DEVICE_ID
+    if configured_device and configured_device != device_id:
+        return []
+    if not configured_device:
+        device_ids = [row["device_id"] for row in db.list_devices()]
+        if len(device_ids) != 1 or device_ids[0] != device_id:
+            return []
     db_path = _local_telemetry_db_path()
     return _read_telemetry_rows(db_path, limit) if db_path else None
 
 
-def _local_log_csv_bytes() -> bytes | None:
-    rows = _local_log_rows()
+def _local_log_csv_bytes(device_id: str) -> bytes | None:
+    rows = _local_log_rows(device_id)
     if rows is None:
         return None
     data = _rows_to_csv_bytes(rows)
@@ -266,15 +386,20 @@ def _telemetry_db_bytes_to_csv(db_bytes: bytes) -> bytes:
     return output.getvalue().encode("utf-8")
 
 
-def _fetch_telemetry_events_csv(ip: str, port: int) -> bytes:
-    local_bytes = _local_log_csv_bytes()
+# ---------------------------------------------------------------------------
+# FTP helpers (logs and recordings pulled from the machine PC).
+# Kept for reference only: no route calls them. The server reads logs from its
+# own telemetry DB. Remove this block after the exhibition.
+# ---------------------------------------------------------------------------
+def _fetch_telemetry_events_csv(ip: str, port: int, device_id: str) -> bytes:
+    local_bytes = _local_log_csv_bytes(device_id)
     if local_bytes is not None:
         return local_bytes
     return _download_log_bytes(ip, port)
 
 
-def _fetch_log_csv(ip: str, limit: int | None = None) -> list[dict]:
-    local_rows = _local_log_rows(limit)
+def _fetch_log_csv(ip: str, device_id: str, limit: int | None = None) -> list[dict]:
+    local_rows = _local_log_rows(device_id, limit)
     if local_rows is not None:
         return local_rows
 
@@ -558,8 +683,8 @@ def _safe_download_filename(remote_path: str) -> str:
     filename = posixpath.basename(remote_path)
     return "".join(char if char.isalnum() or char in ".-_" else "_" for char in filename) or "recording"
 
-@router.get("/state", dependencies=[Depends(require_auth)])
-def get_state(device_id: str):
+@router.get("/state", dependencies=[Depends(_machine_dashboard)])
+def get_state(device_id: str, request: Request):
     """
     Return all known machine parameters.
 
@@ -568,10 +693,11 @@ def get_state(device_id: str):
     """
     if not device_id or device_id.strip() == "":
         return {"error": "invalid device_id"}
+    _device_access(device_id, request)
     return state.get_parameters(device_id)
 
 
-@router.get("/api/devices/{device_id}/overview", dependencies=[Depends(require_auth)])
+@router.get("/api/devices/{device_id}/overview", dependencies=[Depends(_machine_dashboard), Depends(_device_access)])
 def get_device_overview(device_id: str, window: str = Query(default="7d")):
     """Return host-local odometer and completed-job metrics for a device view."""
     if not device_id.strip():
@@ -581,12 +707,14 @@ def get_device_overview(device_id: str, window: str = Query(default="7d")):
         raise HTTPException(status_code=400, detail="window must be one of 24h, 7d, 30d")
     return {
         "device_id": device_id,
-        "machine_hours": _machine_hours_from_odometer(),
-        "jobs_run": _count_finished_jobs(MACHINE_OVERVIEW_TELEMETRY_DB, interval),
+        "machine_hours": _machine_hours(device_id),
+        "jobs_run": _count_finished_jobs(
+            None if db.using_postgres() else MACHINE_OVERVIEW_TELEMETRY_DB, interval, device_id=device_id,
+        ),
     }
 
-@router.get("/parameter/{name}", dependencies=[Depends(require_auth)])
-def get_parameter(name: str, device_id: str):
+@router.get("/parameter/{name}", dependencies=[Depends(_machine_dashboard)])
+def get_parameter(name: str, device_id: str, request: Request):
     """
     Return the latest value for a single machine parameter.
 
@@ -599,14 +727,15 @@ def get_parameter(name: str, device_id: str):
     """
     if not device_id or device_id.strip() == "":
         return {"error": "invalid device_id"}
+    _device_access(device_id, request)
     return {
         "name": name,
         "device_id": device_id,
         "value": state.get_parameter(device_id, name)
     }
 
-@router.get("/ufameasy/parameter/{name}", dependencies=[Depends(require_auth)])
-def get_ufameasy_parameter(name: str, device_id: str):
+@router.get("/ufameasy/parameter/{name}", dependencies=[Depends(_machine_dashboard)])
+def get_ufameasy_parameter(name: str, device_id: str, request: Request):
     """
     Return the latest value for a single ufameasy parameter.
 
@@ -619,6 +748,7 @@ def get_ufameasy_parameter(name: str, device_id: str):
     """
     if not device_id or device_id.strip() == "":
         return {"error": "invalid device_id"}
+    _device_access(device_id, request)
     return {
         "name": name,
         "device_id": device_id,
@@ -636,250 +766,43 @@ def health():
     return {"status": "ok"}
 
 
-_CLIENT_EVENT_KINDS = {"fetch_fail", "fetch_slow", "ws_drop", "rtt", "speed"}
-_NETWORK_HOURS = {1, 6, 24, 168}
-_RECENT_PROBLEM_KINDS = {"slow_request", "fetch_fail", "fetch_slow", "ws_drop", "state_gap", "mqtt_disconnect"}
-
-
-def _client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
-
-
-def _percentile(values: list[float], percentile: float) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    index = max(0, min(len(ordered) - 1, math.ceil(len(ordered) * percentile) - 1))
-    return ordered[index]
-
-
-def _network_summary(events: list[dict]) -> dict:
-    clients: dict[str, dict] = {}
-    devices: dict[str, dict] = {}
-    mqtt_disconnects = 0
-
-    def client_row(client_ip: str) -> dict:
-        return clients.setdefault(client_ip, {
-            "client_ip": client_ip, "latencies": [], "slow_count": 0,
-            "ws_drops": 0, "fetch_fail_count": 0, "rtts": [], "speeds": [],
-            "last_seen": None, "last_rtt": None,
-        })
-
-    def device_row(device_id: str) -> dict:
-        return devices.setdefault(device_id, {"device_id": device_id, "gaps": [], "mqtt_disconnect_count": 0})
-
-    for event in events:
-        client_ip = event.get("client_ip") or "unknown"
-        ts = event.get("ts")
-        if event["kind"] in {"request", "slow_request"}:
-            client = client_row(client_ip)
-            if event["kind"] == "request" and event.get("value") is not None:
-                client["latencies"].append(float(event["value"]))
-            if event["kind"] == "slow_request":
-                client["slow_count"] += 1
-        elif event["kind"] in {"ws_drop", "fetch_fail", "fetch_slow", "rtt", "speed"}:
-            client = client_row(client_ip)
-            if event["kind"] == "ws_drop":
-                client["ws_drops"] += 1
-            elif event["kind"] == "fetch_fail":
-                client["fetch_fail_count"] += 1
-            elif event["kind"] == "rtt":
-                if event.get("value") is not None:
-                    client["rtts"].append(float(event["value"]))
-                try:
-                    detail = json.loads(event.get("detail") or "{}")
-                except (TypeError, json.JSONDecodeError):
-                    detail = {}
-                if isinstance(detail, dict) and (client["last_rtt"] is None or (ts or "") > (client["last_rtt"].get("ts") or "")):
-                    client["last_rtt"] = {"ts": ts, **detail}
-            elif event["kind"] == "speed" and event.get("value") is not None:
-                client["speeds"].append(float(event["value"]))
-        else:
-            client = None
-        if client is not None and ts and (client["last_seen"] is None or ts > client["last_seen"]):
-            client["last_seen"] = ts
-        elif event["kind"] == "mqtt_disconnect":
-            mqtt_disconnects += 1
-            device_row(event.get("device_id") or "unknown")["mqtt_disconnect_count"] += 1
-        elif event["kind"] == "state_gap" and event.get("device_id") and event.get("value") is not None:
-            device_row(event["device_id"])["gaps"].append(float(event["value"]))
-
-    client_rows = []
-    for client in clients.values():
-        latencies = client.pop("latencies")
-        rtts = client.pop("rtts")
-        speeds = client.pop("speeds")
-        last_rtt = client.pop("last_rtt") or {}
-        client["request_count"] = len(latencies)
-        client["p50_latency_ms"] = None if not latencies else _percentile(latencies, 0.50) * 1000
-        client["p95_latency_ms"] = None if not latencies else _percentile(latencies, 0.95) * 1000
-        client["rtt_median_ms"] = _percentile(rtts, 0.50)
-        client["rtt_p95_ms"] = _percentile(rtts, 0.95)
-        client["rtt_max_ms"] = max(rtts) if rtts else None
-        client["jitter_ms"] = last_rtt.get("jitter")
-        client["loss_pct"] = last_rtt.get("loss_pct")
-        client["speed_latest_mbps"] = speeds[0] if speeds else None
-        client["speed_median_mbps"] = _percentile(speeds, 0.50)
-        if not last_rtt:
-            client["status"] = "no data"
-        elif (client["rtt_p95_ms"] or 0) > 300 or (client["loss_pct"] or 0) > 5 or client["ws_drops"] >= 3 or client["fetch_fail_count"] >= 3:
-            client["status"] = "bad"
-        elif (client["rtt_p95_ms"] or 0) > 100 or (client["loss_pct"] or 0) > 1 or client["slow_count"] >= 3:
-            client["status"] = "warn"
-        else:
-            client["status"] = "ok"
-        client_rows.append(client)
-    device_rows = []
-    for device in devices.values():
-        gaps = device.pop("gaps")
-        device["max_gap_s"] = max(gaps) if gaps else None
-        device["p95_gap_s"] = _percentile(gaps, 0.95)
-        device_rows.append(device)
-    return {
-        "clients": sorted(client_rows, key=lambda item: item["client_ip"]),
-        "mqtt_disconnect_count": mqtt_disconnects,
-        "state_gaps": sorted(device_rows, key=lambda item: item["device_id"]),
-        "last_events": [event for event in events if event["kind"] in _RECENT_PROBLEM_KINDS][:20],
-    }
-
-
-def _diagnostic_events_since(hours: int) -> list[dict]:
-    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-    return db.query_net_events(since)
-
-
-def _insert_client_network_events(validated: list[tuple], client_ip: str, client_id: str | None) -> None:
-    for kind, value, detail, ts in validated:
-        db.insert_net_event(
-            kind, client_ip=client_ip, client_id=client_id,
-            value=value, detail=detail, ts=ts,
-        )
-
-
-@router.get("/api/diagnostics/network", dependencies=[Depends(require_auth)])
-def network_diagnostics(
-    hours: int = Query(default=1),
-    principal: Principal = Depends(_rmc_principal),
-):
-    require_role(principal, "operator", "admin")
-    if hours not in _NETWORK_HOURS:
-        raise HTTPException(status_code=400, detail="hours must be one of 1, 6, 24, 168")
-    return _network_summary(_diagnostic_events_since(hours))
-
-
-@router.get("/api/diagnostics/network.csv", dependencies=[Depends(require_auth)])
-def network_diagnostics_csv(
-    hours: int = Query(default=1),
-    principal: Principal = Depends(_rmc_principal),
-):
-    require_role(principal, "operator", "admin")
-    if hours not in _NETWORK_HOURS:
-        raise HTTPException(status_code=400, detail="hours must be one of 1, 6, 24, 168")
-    buffer = io.StringIO()
-    fields = ("id", "ts", "kind", "device_id", "client_ip", "client_id", "value", "detail")
-    writer = csv.DictWriter(buffer, fieldnames=fields)
-    writer.writeheader()
-    writer.writerows(_diagnostic_events_since(hours))
-    return Response(
-        content=buffer.getvalue(),
-        media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="network-diagnostics.csv"'},
-    )
-
-
-@router.post("/api/diagnostics/client-events", dependencies=[Depends(require_auth)])
-async def save_client_network_events(
-    request: Request,
-    events: list = Body(...),
-    client_id: str | None = Header(default=None, alias="X-Client-Id"),
-    principal: Principal = Depends(_rmc_principal),
-):
-    require_role(principal, "operator", "admin")
-    if len(events) > 50:
-        raise HTTPException(status_code=400, detail="At most 50 events are allowed")
-    validated = []
-    for event in events:
-        if not isinstance(event, dict) or event.get("kind") not in _CLIENT_EVENT_KINDS:
-            raise HTTPException(status_code=400, detail="Invalid client event kind")
-        detail = event.get("detail")
-        if detail is not None and (not isinstance(detail, str) or len(detail) > 500):
-            raise HTTPException(status_code=400, detail="Invalid event detail")
-        value = event.get("value")
-        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)):
-            raise HTTPException(status_code=400, detail="Invalid event value")
-        if event["kind"] == "rtt":
-            try:
-                rtt_detail = json.loads(detail or "")
-            except (TypeError, json.JSONDecodeError) as exc:
-                raise HTTPException(status_code=400, detail="Invalid rtt detail") from exc
-            if not isinstance(rtt_detail, dict) or set(rtt_detail) != {"min", "max", "jitter", "loss_pct", "n"}:
-                raise HTTPException(status_code=400, detail="Invalid rtt detail")
-            if not isinstance(rtt_detail["n"], int) or isinstance(rtt_detail["n"], bool) or not 0 <= rtt_detail["n"] <= 20:
-                raise HTTPException(status_code=400, detail="Invalid rtt sample count")
-            for name in ("min", "max", "jitter"):
-                number = rtt_detail[name]
-                if number is not None and (isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number) or not 0 <= number <= 30000):
-                    raise HTTPException(status_code=400, detail="Invalid rtt detail")
-            loss_pct = rtt_detail["loss_pct"]
-            if isinstance(loss_pct, bool) or not isinstance(loss_pct, (int, float)) or not math.isfinite(loss_pct) or not 0 <= loss_pct <= 100:
-                raise HTTPException(status_code=400, detail="Invalid rtt loss")
-            if value is not None and not 0 <= value <= 30000:
-                raise HTTPException(status_code=400, detail="Invalid rtt value")
-            if rtt_detail["n"] and value is None:
-                raise HTTPException(status_code=400, detail="Missing rtt value")
-        elif event["kind"] == "speed" and (value is None or not 0 <= value <= 100000):
-            raise HTTPException(status_code=400, detail="Invalid speed value")
-        ts = event.get("ts")
-        if ts is not None:
-            if not isinstance(ts, str) or len(ts) > 64:
-                raise HTTPException(status_code=400, detail="Invalid event timestamp")
-            try:
-                datetime.fromisoformat(ts.replace("Z", "+00:00"))
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail="Invalid event timestamp") from exc
-        validated.append((event["kind"], float(value) if value is not None else None, detail, ts))
-    client_ip = _client_ip(request)
-    asyncio.create_task(asyncio.to_thread(_insert_client_network_events, validated, client_ip, client_id))
-    return {"accepted": len(validated)}
-
-@router.get("/snapshots", dependencies=[Depends(require_auth)])
-def get_snapshots(device_id: str):
+@router.get("/snapshots", dependencies=[Depends(_machine_dashboard)])
+def get_snapshots(device_id: str, request: Request):
     if not device_id or device_id.strip() == "":
         return {"error": "invalid device_id"}
+    _device_access(device_id, request)
     return state.get_all_snapshots(device_id)
 
-DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
-DB_PATH = os.path.join(DATA_DIR, "params.db")
+@router.get("/devices", dependencies=[Depends(_machine_dashboard)])
+def get_devices(request: Request):
+    """Machines this account may see: its own company's, or all for staff."""
+    user = current_user(request)
+    allowed = user.allowed_device_ids()
+    devices = db.list_devices()
+    if allowed is None:
+        return devices
+    permitted = set(allowed)
+    return [d for d in devices if d["device_id"] in permitted]
 
-@router.get("/devices", dependencies=[Depends(require_auth)])
-def get_devices():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    rows = conn.execute("SELECT * FROM devices").fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
 
-
-@router.get("/devices/{device_id}/sessions", dependencies=[Depends(require_auth)])
+@router.get("/devices/{device_id}/sessions", dependencies=[Depends(_machine_dashboard), Depends(_device_access)])
 def get_device_sessions(device_id: str):
     return get_sessions_by_device(device_id)
 
 
-@router.get("/api/media/devices/{device_id}/playback", dependencies=[Depends(require_auth)])
+@router.get("/api/media/devices/{device_id}/playback", dependencies=[Depends(_machine_dashboard), Depends(_device_access)])
 def get_media_playback(device_id: str, request: Request):
-    """Return an opt-in MediaMTX playback endpoint for the selected machine."""
-    provider = stream_provider()
-    if provider != "webrtc":
-        return {"provider": "mjpeg", "enabled": False}
+    """Return the MediaMTX playback endpoint for the selected machine (WebRTC, or HLS over https)."""
     try:
         stream = playback_for_host(stream_for(device_id), request.url.hostname)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if _is_https_request(request):
-        # WebRTC/UDP and :8889 are unreachable from the public https origin;
-        # serve MediaMTX's HLS player same-origin instead. "webrtc_url" stays the
+    if _is_https_request(request) or not current_user(request).is_internal:
+        # WebRTC/UDP and :8889 are unreachable from the public https origin, and
+        # :8889 has no login of its own, so customers are never sent there.
+        # Serve MediaMTX's HLS player same-origin instead. "webrtc_url" stays the
         # iframe player URL the dashboard already loads.
         player_url = hls_proxy_url(device_id)
         return {
@@ -906,11 +829,10 @@ def _is_https_request(request: Request) -> bool:
 def _is_known_media_device(device_id: str) -> bool:
     if device_id in configured_device_ids():
         return True
-    with sqlite3.connect(DB_PATH) as conn:
-        return conn.execute("SELECT 1 FROM devices WHERE device_id=?", (device_id,)).fetchone() is not None
+    return db.device_exists(device_id)
 
 
-@router.get("/api/media/devices/{device_id}/hls/{file:path}", dependencies=[Depends(require_auth)])
+@router.get("/api/media/devices/{device_id}/hls/{file:path}", dependencies=[Depends(_machine_dashboard), Depends(_device_access)])
 async def proxy_media_hls(device_id: str, file: str, request: Request):
     """Relay MediaMTX HLS (player page, playlists, segments) same-origin."""
     if not valid_hls_file(file):
@@ -933,196 +855,115 @@ async def proxy_media_hls(device_id: str, file: str, request: Request):
     return StreamingResponse(body, status_code=status, media_type=media_type, headers=headers)
 
 
-@router.get("/sessions/{session_id}/runtime", dependencies=[Depends(require_auth)])
+@router.get("/sessions/{session_id}/runtime", dependencies=[Depends(_machine_dashboard), Depends(_session_access)])
 def get_session_runtime(session_id: str):
     if not session_id or session_id.strip() == "":
         return {"error": "invalid session_id"}
     return get_runtime_latest(session_id)
 
-@router.delete("/sessions/{session_id}", dependencies=[Depends(require_auth)])
+@router.delete("/sessions/{session_id}", dependencies=[Depends(_control), Depends(_session_access)])
 def delete_session(session_id: str):
     if not session_id or session_id.strip() == "":
         return {"error": "invalid session_id"}
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("DELETE FROM slice_data WHERE session_id=?", (session_id,))
-        conn.execute("DELETE FROM runtime_log WHERE session_id=?", (session_id,))
-        conn.execute("DELETE FROM sessions WHERE session_id=?", (session_id,))
+    db.delete_session(session_id)
     return {"deleted": session_id}
 
-@router.get("/logs/fetch", dependencies=[Depends(require_auth)])
-async def fetch_logs(ip: str, port: int = 2121):
-    ip = ip.strip()
-    if not ip:
-        raise HTTPException(status_code=400, detail="ip is required")
-    if port < 1 or port > 65535:
-        raise HTTPException(status_code=400, detail="port must be between 1 and 65535")
+def _server_log_rows(device_id: str, limit: int | None = None) -> list[dict]:
+    rows = _local_log_rows(device_id, limit)
+    if rows is None:
+        raise LogFetchError(404, "No telemetry has reached the server yet. Check that the UFAMeasy cloud forwarder is running on the machine PC.")
+    return rows
 
+
+@router.get("/logs/fetch", dependencies=[Depends(_control)])
+async def fetch_logs(device_id: str, request: Request):
+    _device_access(device_id, request)
     loop = asyncio.get_running_loop()
     try:
-        csv_bytes = await loop.run_in_executor(None, _fetch_telemetry_events_csv, ip, port)
+        rows = await loop.run_in_executor(None, _server_log_rows, device_id)
+        if not rows:
+            raise LogFetchError(404, f"No logs found for device {device_id}")
     except LogFetchError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     return Response(
-        content=csv_bytes,
+        content=_rows_to_csv_bytes(rows),
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=ufameasy_logs_{ip}.csv"},
+        headers={"Content-Disposition": "attachment; filename=ufameasy_logs.csv"},
     )
 
-@router.get("/logs/view", dependencies=[Depends(require_auth)])
-async def view_logs(ip: str, limit: int = 1000):
-    ip = ip.strip()
-    if not ip:
-        raise HTTPException(status_code=400, detail="ip is required")
+@router.get("/logs/view", dependencies=[Depends(_control)])
+async def view_logs(device_id: str, request: Request, limit: int = 1000):
+    _device_access(device_id, request)
     limit = max(100, min(limit, 5000))
     loop = asyncio.get_running_loop()
     try:
-        rows = await loop.run_in_executor(None, _fetch_log_csv, ip)
-    except (LogFetchError, RecordingFetchError) as exc:
+        rows = await loop.run_in_executor(None, _server_log_rows, device_id, limit)
+        if not rows:
+            raise LogFetchError(404, f"No logs found for device {device_id}")
+    except LogFetchError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return {"logs": rows}
 
-@router.get("/camera/check", dependencies=[Depends(require_auth)])
-async def check_camera(ip: str, port: int = 8765, device_id: str | None = None):
-    ip = ip.strip()
-    if not ip:
-        raise HTTPException(status_code=400, detail="ip is required")
-    if port < 1 or port > 65535:
-        raise HTTPException(status_code=400, detail="port must be between 1 and 65535")
-    loop = asyncio.get_running_loop()
+# Project / CAD files are opened in UFAMeasy but never run on the machine.
+_NON_MACHINE_EXTENSIONS = {
+    ".fcstd", ".fcstd1", ".step", ".stp", ".stl", ".3mf", ".obj", ".iges", ".igs",
+    ".brep", ".brp", ".dxf", ".dwg", ".svg", ".amf", ".ply", ".json", ".txt",
+}
 
-    def _check() -> dict:
-        try:
-            with socket.create_connection((ip, port), timeout=3):
-                pass
-        except OSError:
-            return {"available": False, "ip": ip, "port": port, "error": "No live streaming from this device"}
 
-        reported_dev = None
-        try:
-            import urllib.request
-            req = urllib.request.Request(f"http://{ip}:{port}/status", headers={"User-Agent": "UFAMeasy-Server"})
-            # 0.5s is enough — TCP socket (3s above) already confirmed host is reachable
-            with urllib.request.urlopen(req, timeout=0.5) as res:
-                if res.status == 200:
-                    data = json.loads(res.read().decode("utf-8"))
-                    reported_dev = data.get("device_id")
-        except Exception:
-            pass
+def _is_machine_program(file_name: str | None) -> bool:
+    name = str(file_name or "").strip().lower()
+    dot = name.rfind(".")
+    return dot < 0 or name[dot:] not in _NON_MACHINE_EXTENSIONS
 
-        if not reported_dev:
-            # Machines report their own IP over MQTT; no hard-coded LAN IPs here.
-            reported_dev = db.get_device_by_ip(ip)
-        if not reported_dev and ip in ("127.0.0.1", "localhost"):
-            reported_dev = "device_001"
 
-        if device_id and reported_dev:
-            req_clean = device_id.strip().lower()
-            rep_clean = reported_dev.strip().lower()
-            if req_clean != rep_clean:
-                return {"available": False, "ip": ip, "port": port, "device_mismatch": True,
-                        "reported_device": reported_dev, "error": "No live streaming from this device"}
+@router.get("/sessions", dependencies=[Depends(_machine_dashboard)])
+def list_sessions(request: Request, device_id: str | None = None):
+    device_id = device_id.strip() if device_id and device_id.strip() else None
+    if device_id:
+        _device_access(device_id, request)
+        ran = db.session_ids_that_ran(device_id)
+        runs = db.job_run_states(device_id)
+        return [
+            {
+                **s,
+                "ran": s["session_id"] in ran and _is_machine_program(s.get("file_name")),
+                **runs.get(s["session_id"], {}),
+            }
+            for s in db.list_sessions(device_id)
+        ]
+    allowed = current_user(request).allowed_device_ids()
+    sessions = db.list_sessions(None)
+    if allowed is None:
+        return sessions
+    permitted = set(allowed)
+    return [s for s in sessions if s.get("device_id") in permitted]
 
-        return {"available": True, "ip": ip, "port": port, "device_id": reported_dev or device_id}
-
-    return await loop.run_in_executor(None, _check)
-
-@router.get("/recordings", dependencies=[Depends(require_auth)])
-async def get_recordings(ip: str, device_id: str | None = None):
-    ip = ip.strip()
-    if not ip:
-        raise HTTPException(status_code=400, detail="ip is required")
-
-    loop = asyncio.get_running_loop()
-    try:
-        return await loop.run_in_executor(None, _list_recordings, ip, device_id)
-    except RecordingFetchError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-@router.get("/recordings/download", dependencies=[Depends(require_auth)])
-async def download_recording(ip: str, file: str, download: bool = False):
-    ip = ip.strip()
-    if not ip:
-        raise HTTPException(status_code=400, detail="ip is required")
-
-    try:
-        remote_path = _safe_recording_file_path(file)
-    except RecordingFetchError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    filename = _safe_download_filename(remote_path)
-    media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-    disposition = "attachment" if download else "inline"
-    local_path = _local_recording_path(remote_path)
-    if local_path.is_file():
-        return FileResponse(
-            local_path,
-            media_type=media_type,
-            headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
-        )
-
-    try:
-        _assert_recording_exists(ip, remote_path)
-    except RecordingFetchError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    return StreamingResponse(
-        _stream_recording(ip, remote_path),
-        media_type=media_type,
-        headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
-    )
-
-@router.delete("/recordings/{filename:path}", dependencies=[Depends(require_auth)])
-async def delete_recording(filename: str, ip: str):
-    ip = ip.strip()
-    if not ip:
-        raise HTTPException(status_code=400, detail="ip is required")
-    try:
-        remote_path = _safe_recording_file_path(filename)
-    except RecordingFetchError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    loop = asyncio.get_running_loop()
-    try:
-        await loop.run_in_executor(None, _delete_recording_ftp, ip, remote_path)
-    except RecordingFetchError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    return {"deleted": filename}
-
-@router.get("/sessions", dependencies=[Depends(require_auth)])
-def list_sessions(device_id: str | None = None):
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    if device_id and device_id.strip():
-        rows = conn.execute(
-            "SELECT * FROM sessions WHERE device_id=? ORDER BY started_at DESC",
-            (device_id.strip(),)
-        ).fetchall()
-    else:
-        rows = conn.execute("SELECT * FROM sessions ORDER BY started_at DESC").fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-@router.get("/sessions/{session_id}", dependencies=[Depends(require_auth)])
+@router.get("/sessions/{session_id}", dependencies=[Depends(_machine_dashboard), Depends(_session_access)])
 def get_session(session_id: str):
     if not session_id or session_id.strip() == "":
         return {"error": "invalid session_id"}
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    row = conn.execute("SELECT * FROM sessions WHERE session_id=?", (session_id,)).fetchone()
-    conn.close()
-    return dict(row) if row else {"error": "not found"}
+    return db.get_session_by_id(session_id) or {"error": "not found"}
 
-@router.get("/sessions/{session_id}/replay", dependencies=[Depends(require_auth)])
+@router.get("/sessions/{session_id}/gcode-params", dependencies=[Depends(_machine_dashboard), Depends(_session_access)])
+def get_session_gcode_params(session_id: str):
+    """Job settings from the G-code header; ``sections`` is empty when the file had none."""
+    session = db.get_session_by_id(session_id.strip())
+    if not session:
+        raise HTTPException(status_code=404, detail="session not found")
+    try:
+        sections = json.loads(session.get("gcode_params") or "[]")
+    except (TypeError, ValueError):
+        sections = []
+    return {"session_id": session_id, "file_name": session.get("file_name"), "sections": sections}
+
+@router.get("/sessions/{session_id}/replay", dependencies=[Depends(_machine_dashboard), Depends(_session_access)])
 def get_session_replay(session_id: str):
     if not session_id or session_id.strip() == "":
         return {"error": "invalid session_id"}
     try:
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
-        session = conn.execute("SELECT device_id FROM sessions WHERE session_id=?", (session_id,)).fetchone()
-        runtime = conn.execute("SELECT * FROM runtime_log WHERE session_id=? ORDER BY recorded_at", (session_id,)).fetchall()
-        slices = conn.execute("SELECT * FROM slice_data WHERE session_id=? ORDER BY slice_index", (session_id,)).fetchall()
-        conn.close()
+        session, runtime, slices = db.get_session_replay_rows(session_id)
         device_id = session["device_id"] if session else None
 
         # Parse params_json from slices
@@ -1156,12 +997,12 @@ def get_session_replay(session_id: str):
 # Remote Machine Control API
 # ---------------------------------------------------------------------------
 
-@router.get("/api/rmc/config", dependencies=[Depends(require_auth)])
+@router.get("/api/rmc/config", dependencies=[Depends(_machine_dashboard)])
 def get_rmc_config():
     return {"state_fresh_s": rmc_service.fresh_s}
 
 
-@router.post("/api/devices/{device_id}/commands", dependencies=[Depends(require_auth)])
+@router.post("/api/devices/{device_id}/commands", dependencies=[Depends(_control), Depends(_device_access)])
 def issue_rmc_command(
     device_id: str,
     request: Request,
@@ -1178,13 +1019,26 @@ def issue_rmc_command(
     if action in {"load", "start", "resume"}:
         control_session = require_control(request.cookies.get(CONTROL_COOKIE_NAME), username)
     base_url = str(request.base_url).rstrip("/")
+    params = body.get("params") if isinstance(body, dict) else None
+    file_id = params.get("file_id") if action == "load" and isinstance(params, dict) else None
+    job_file = _visible_rmc_file(file_id, request) if isinstance(file_id, str) and file_id else None
+    if file_id and job_file is None and params.get("source") == "server":
+        raise HTTPException(
+            status_code=404,
+            detail={"reason_code": "FILE_NOT_FOUND", "message": f"Server file {file_id} not found"},
+        )
     result = rmc_service.issue_command(device_id, body, principal.name, client_id, operator_name, request_base_url=base_url)
+    if job_file:
+        db.link_gcode_to_device(job_file["sha256"], device_id, job_file["display_name"])
+    db.add_audit("machine_command", username=principal.name, target=device_id,
+                 detail={"action": body.get("action"), "cmd_id": result.get("cmd_id"), "operator": operator_name},
+                 client_ip=request.client.host if request.client else None)
     if control_session:
-        result["control_expires_at"] = refresh_control_cookie(response, control_session)
+        result["control_expires_at"] = refresh_control_cookie(response, control_session, request)
     return result
 
 
-@router.get("/api/devices/{device_id}/commands/{cmd_id}", dependencies=[Depends(require_auth)])
+@router.get("/api/devices/{device_id}/commands/{cmd_id}", dependencies=[Depends(_machine_dashboard), Depends(_device_access)])
 def get_rmc_command(device_id: str, cmd_id: str, principal: Principal = Depends(_rmc_principal)):
     command = db.get_rmc_command(cmd_id)
     if command is None or command["device_id"] != device_id:
@@ -1192,12 +1046,12 @@ def get_rmc_command(device_id: str, cmd_id: str, principal: Principal = Depends(
     return command
 
 
-@router.get("/api/devices/{device_id}/commands", dependencies=[Depends(require_auth)])
+@router.get("/api/devices/{device_id}/commands", dependencies=[Depends(_machine_dashboard), Depends(_device_access)])
 def list_rmc_commands(device_id: str, limit: int = 50, principal: Principal = Depends(_rmc_principal)):
     return db.list_rmc_commands(device_id, max(1, min(limit, 100)))
 
 
-@router.post("/api/devices/{device_id}/lock", dependencies=[Depends(require_auth)])
+@router.post("/api/devices/{device_id}/lock", dependencies=[Depends(_control), Depends(_device_access)])
 def acquire_rmc_lock(
     device_id: str,
     request: Request,
@@ -1214,11 +1068,11 @@ def acquire_rmc_lock(
     if override:
         require_role(principal, "admin")
     result = rmc_service.acquire_lock(device_id, principal.name, client_id, operator_name, admin_override=override)
-    result["control_expires_at"] = refresh_control_cookie(response, control_session)
+    result["control_expires_at"] = refresh_control_cookie(response, control_session, request)
     return result
 
 
-@router.delete("/api/devices/{device_id}/lock", dependencies=[Depends(require_auth)])
+@router.delete("/api/devices/{device_id}/lock", dependencies=[Depends(_control), Depends(_device_access)])
 def release_rmc_lock(device_id: str, override: bool = False, client_id: str = Header(..., alias="X-Client-Id"), principal: Principal = Depends(_rmc_principal)):
     require_role(principal, "operator", "admin")
     if override:
@@ -1226,7 +1080,7 @@ def release_rmc_lock(device_id: str, override: bool = False, client_id: str = He
     return rmc_service.release_lock(device_id, principal.name, client_id, admin_override=override)
 
 
-@router.post("/api/devices/{device_id}/lock/request-release", dependencies=[Depends(require_auth)])
+@router.post("/api/devices/{device_id}/lock/request-release", dependencies=[Depends(_control), Depends(_device_access)])
 def request_rmc_lock_release(
     device_id: str,
     operator_name: str = Header(..., alias="X-Operator-Name"),
@@ -1236,7 +1090,7 @@ def request_rmc_lock_release(
     return rmc_service.request_release(device_id, principal.name, operator_name)
 
 
-@router.post("/api/devices/{device_id}/lock/heartbeat", dependencies=[Depends(require_auth)])
+@router.post("/api/devices/{device_id}/lock/heartbeat", dependencies=[Depends(_control), Depends(_device_access)])
 def touch_rmc_lock(
     device_id: str,
     request: Request,
@@ -1249,11 +1103,11 @@ def touch_rmc_lock(
     require_role(principal, "operator", "admin")
     control_session = require_control(request.cookies.get(CONTROL_COOKIE_NAME), username)
     result = rmc_service.touch_lock(device_id, principal.name, client_id, operator_name)
-    result["control_expires_at"] = refresh_control_cookie(response, control_session)
+    result["control_expires_at"] = refresh_control_cookie(response, control_session, request)
     return result
 
 
-@router.get("/api/devices/{device_id}/lock", dependencies=[Depends(require_auth)])
+@router.get("/api/devices/{device_id}/lock", dependencies=[Depends(_machine_dashboard), Depends(_device_access)])
 def get_rmc_lock(device_id: str, principal: Principal = Depends(_rmc_principal)):
     return rmc_service.get_lock(device_id) or {"device_id": device_id, "issued_by": None, "client_id": None, "operator_name": None}
 
@@ -1262,7 +1116,7 @@ def get_rmc_lock(device_id: str, principal: Principal = Depends(_rmc_principal))
 # RMC Server File Registry & Transfer Endpoints (Phase 6A)
 # ---------------------------------------------------------------------------
 
-@router.post("/api/rmc/files", dependencies=[Depends(require_auth)])
+@router.post("/api/rmc/files", dependencies=[Depends(_control)])
 async def upload_rmc_file(
     request: Request,
     response: Response,
@@ -1272,20 +1126,32 @@ async def upload_rmc_file(
 ):
     require_role(principal, "operator", "admin")
     control_session = require_control(request.cookies.get(CONTROL_COOKIE_NAME), username)
-    result = await save_uploaded_file(file, principal.name)
-    result["control_expires_at"] = refresh_control_cookie(response, control_session)
+    result = await save_uploaded_file(file, principal.name, current_user(request).company_id)
+    result["control_expires_at"] = refresh_control_cookie(response, control_session, request)
     return result
 
 
-@router.get("/api/rmc/files", dependencies=[Depends(require_auth)])
-def list_rmc_files(principal: Principal = Depends(_rmc_principal)):
-    return db.list_rmc_server_files()
+@router.get("/api/rmc/files", dependencies=[Depends(_control)])
+def list_rmc_files(request: Request, principal: Principal = Depends(_rmc_principal)):
+    user = current_user(request)
+    if user.is_internal:
+        return db.list_rmc_server_files()
+    return db.list_rmc_server_files(user.company_id) if user.company_id is not None else []
 
 
-@router.delete("/api/rmc/files/{file_id}", dependencies=[Depends(require_auth)])
-def delete_rmc_file(file_id: str, principal: Principal = Depends(_rmc_principal)):
+def _visible_rmc_file(file_id: str, request: Request) -> dict | None:
+    """The file record, or None if it is missing or belongs to another company."""
+    record = db.get_rmc_server_file(file_id)
+    user = current_user(request)
+    if record is None or user.is_internal:
+        return record
+    return record if user.company_id is not None and record["company_id"] == user.company_id else None
+
+
+@router.delete("/api/rmc/files/{file_id}", dependencies=[Depends(_control)])
+def delete_rmc_file(file_id: str, request: Request, principal: Principal = Depends(_rmc_principal)):
     require_role(principal, "operator", "admin")
-    file_record = db.get_rmc_server_file(file_id)
+    file_record = _visible_rmc_file(file_id, request)
     if not file_record:
         raise HTTPException(
             status_code=404,

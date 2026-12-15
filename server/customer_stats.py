@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 import re
-import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,7 +16,7 @@ from typing import Any, Callable, TypeVar
 
 from server import customer_config as config
 from server import db
-from server.routes import _machine_hours_from_odometer
+from server.routes import _machine_hours
 from server.state_store import state
 
 
@@ -172,29 +173,51 @@ def _telemetry_path() -> Path:
     return Path(config.TELEMETRY_DB_PATH)
 
 
-def _open_telemetry() -> sqlite3.Connection:
-    path = _telemetry_path()
-    if not path.is_file():
-        raise CustomerDataError("telemetry unavailable")
-    # Read-only mode still sees the workbench's SQLite WAL.  Immutable mode
-    # does not, which leaves the dashboard stuck on an old checkpoint.
+def _open_telemetry():
+    """Telemetry store: PostgreSQL table, or the read-only SQLite file."""
     try:
-        db.ensure_telemetry_timestamp_index(path)
-    except OSError:
-        pass
-    try:
-        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
-        conn.row_factory = sqlite3.Row
-        return conn
-    except (sqlite3.Error, OSError) as exc:
+        return db.get_telemetry_conn(readonly=True)
+    except (OSError, *db.DBError) as exc:
         raise CustomerDataError("telemetry unavailable") from exc
 
 
-def _read_rows(sql: str, params: tuple[object, ...] = ()) -> list[sqlite3.Row]:
+_DEVICE_SCOPE: ContextVar[str | None] = ContextVar("customer_device_scope", default=None)
+
+
+@contextmanager
+def device_scope(device_id: str | None):
+    """Limit telemetry reads in this context to one machine (PostgreSQL).
+
+    The SQLite fallback holds a single machine's telemetry file, so it is
+    not filtered.
+    """
+    token = _DEVICE_SCOPE.set(device_id)
+    try:
+        yield
+    finally:
+        _DEVICE_SCOPE.reset(token)
+
+
+def _scoped_sql(sql: str, params: tuple[object, ...]) -> tuple[str, tuple[object, ...]]:
+    device_id = _DEVICE_SCOPE.get()
+    if not device_id or not db.using_postgres():
+        return sql, params
+    # Every telemetry query reads FROM telemetry_events before any placeholder,
+    # so the device filter's parameter goes first.
+    scoped = sql.replace(
+        "FROM telemetry_events",
+        "FROM (SELECT * FROM telemetry_events WHERE device_id = ?) AS telemetry_events",
+        1,
+    )
+    return scoped, (device_id, *params)
+
+
+def _read_rows(sql: str, params: tuple[object, ...] = ()) -> list[Any]:
+    sql, params = _scoped_sql(sql, params)
     conn = _open_telemetry()
     try:
         return conn.execute(sql, params).fetchall()
-    except sqlite3.Error as exc:
+    except db.DBError as exc:
         raise CustomerDataError("telemetry unavailable") from exc
     finally:
         conn.close()
@@ -518,7 +541,7 @@ def _device_last_seen(device_id: str) -> datetime | None:
         persisted = parse_server_timestamp(row["last_seen"] if row else None)
         if persisted is not None:
             candidates.append(persisted)
-    except sqlite3.Error:
+    except db.DBError:
         pass
     finally:
         if conn is not None:
@@ -629,10 +652,10 @@ def overview(device_id: str, window: str, *, now: datetime | None = None) -> dic
         result = {
             "server_time": iso_utc(now_utc),
             "device_id": device_id,
-            "machine_label": os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or device_id,
+            "machine_label": config.machine_label(device_id),
             "loaded_file": loaded_file(device_id),
-            "machine_hours": _machine_hours_from_odometer(),
-            "machine_hours_scope": "server",
+            "machine_hours": _machine_hours(device_id),
+            "machine_hours_scope": "device",
             "jobs": job_summary(window, now=now_utc),
         }
         result.update(live_device_status(device_id, now=now_utc))
@@ -683,7 +706,10 @@ def _is_unnamed_file(value: object) -> bool:
 
 
 def _available_gcode_file(name: str) -> tuple[str, Path] | None:
-    """Return the newest on-disk registry entry matching a basename.
+    """Return this machine's newest on-disk registry entry matching a basename.
+
+    Only files the machine in scope has used are considered: two customers may
+    both have a "part.nc", and neither may be handed the other's.
 
     The request name is only ever used as a SQL parameter.  The filesystem
     path comes from the content hash persisted by the server's G-code ingest.
@@ -693,21 +719,27 @@ def _available_gcode_file(name: str) -> tuple[str, Path] | None:
     if clean_name and clean_name not in names:
         names.append(clean_name)
 
+    device_id = _DEVICE_SCOPE.get() or config.CUSTOMER_DEVICE_ID
+
     def registry_file() -> tuple[str, Path] | None:
         conn = db.get_conn()
         try:
             row = None
             for candidate in names:
                 row = conn.execute(
-                    """SELECT sha256, file_name FROM gcode_files
-                       WHERE file_name = ? COLLATE NOCASE
+                    """SELECT sha256, file_name FROM (
+                           SELECT sha256, file_name, last_seen FROM gcode_files WHERE device_id = ?
+                           UNION ALL
+                           SELECT sha256, file_name, last_seen FROM gcode_file_devices WHERE device_id = ?
+                       ) AS files
+                       WHERE lower(file_name) = lower(?)
                        ORDER BY last_seen DESC, sha256 DESC
                        LIMIT 1""",
-                    (candidate,),
+                    (device_id, device_id, candidate),
                 ).fetchone()
                 if row is not None:
                     break
-        except sqlite3.Error as exc:
+        except db.DBError as exc:
             raise CustomerDataError("file registry unavailable") from exc
         finally:
             conn.close()
@@ -730,29 +762,32 @@ def _available_gcode_file(name: str) -> tuple[str, Path] | None:
         try:
             from server.gcode_ingest import ingest_gcode_file
 
-            ingest_gcode_file(source, clean_name, device_id=config.CUSTOMER_DEVICE_ID)
-        except (OSError, sqlite3.Error):
+            ingest_gcode_file(source, clean_name, device_id=device_id)
+        except (OSError, *db.DBError):
             pass
         result = registry_file()
         if result is not None:
             return result
 
     # Files uploaded through Remote Machine Control already reside in the
-    # server archive and are safe to serve from any cloud deployment.
+    # server archive. Serve only those of a company that may see this machine.
     conn = db.get_conn()
     try:
         row = None
         for candidate in names:
             row = conn.execute(
                 """SELECT display_name, stored_name FROM rmc_server_files
-                   WHERE display_name = ? COLLATE NOCASE
+                   WHERE lower(display_name) = lower(?)
+                     AND company_id IN (
+                         SELECT company_id FROM devices WHERE device_id = ?
+                         UNION SELECT company_id FROM device_shares WHERE device_id = ?)
                    ORDER BY uploaded_at DESC
                    LIMIT 1""",
-                (candidate,),
+                (candidate, device_id, device_id),
             ).fetchone()
             if row is not None:
                 break
-    except sqlite3.Error as exc:
+    except db.DBError as exc:
         raise CustomerDataError("file registry unavailable") from exc
     finally:
         conn.close()
@@ -824,7 +859,7 @@ def customer_history(device_id: str, window: str, *, now: datetime | None = None
         conn = db.get_conn()
         try:
             rows = conn.execute(sessions_sql, tuple(params)).fetchall()
-        except sqlite3.Error as exc:
+        except db.DBError as exc:
             raise CustomerDataError("session history unavailable") from exc
         finally:
             conn.close()
@@ -961,10 +996,30 @@ def _safe_message(event_type: str, payload: object) -> str:
         or values.get("state")
         or values.get("status")
     )
-    label = redact_message(event_type, "UFAMeasy event")
+    label = redact_message(
+        re.sub(r"([a-z])([A-Z])", r"\1 \2", re.sub(r"Event$", "", event_type or "")), "UFAMeasy event"
+    )
     if detail is None:
-        return label
+        # Same idea as the admin log view: show the event's own simple fields
+        # (action, file, ...). Who did it stays out; paths are cut to file names.
+        parts = []
+        for key, value in values.items():
+            if key in _LOG_NOISE_KEYS or value is None or value == "" or isinstance(value, (dict, list)):
+                continue
+            text = str(value)
+            if "path" in key or "file" in key:
+                text = re.split(r"[\\/]", text)[-1]
+            parts.append(f"{key.replace('_', ' ').capitalize()}: {text}")
+            if len(parts) == 4:
+                break
+        return redact_message(f"{label} · {' · '.join(parts)}", label) if parts else label
     return redact_message(f"{label}: {detail}", label)
+
+
+_LOG_NOISE_KEYS = frozenset({
+    "user", "username", "operator", "role", "new_role", "old_role", "source", "category",
+    "event_id", "severity", "timestamp", "event_type", "session_id", "details", "device_id",
+})
 
 
 def customer_logs(
