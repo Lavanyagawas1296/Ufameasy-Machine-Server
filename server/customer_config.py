@@ -55,7 +55,14 @@ GZIP_MIN_SIZE = 500
 
 
 def machine_label(device_id: str) -> str:
-    return os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or "Machine 01"
+    """The machine's name from /admin; else CUSTOMER_MACHINE_LABEL; else its ID."""
+    from server import db
+
+    try:
+        name = db.device_name(device_id)
+    except Exception:
+        name = None
+    return name or os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or device_id or "Machine 01"
 
 
 DEFAULT_REPORT_MAX_DAYS = 366

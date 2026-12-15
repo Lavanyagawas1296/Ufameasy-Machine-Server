@@ -127,8 +127,8 @@ class RbacTests(unittest.TestCase):
         self.assertEqual(pgp.get("/api/customer/overview?device_id=acme_machine").status_code, 404)
         # Acme has the main dashboard only: no PGP dashboard data for its users.
         self.assertEqual(self.client("acme_view").get("/api/customer/overview").status_code, 403)
-        # Staff see on the PGP dashboard only organisations that have it.
-        self.assertEqual(self.client("op").get("/api/customer/overview?device_id=acme_machine").status_code, 404)
+        # Staff see every machine on the PGP dashboard.
+        self.assertEqual(self.client("op").get("/api/customer/overview?device_id=acme_machine").status_code, 200)
         boss = self.client("boss")
         acme_id = {c["name"]: c["company_id"] for c in db.list_companies()}["Acme"]
         boss.put(f"/api/admin/companies/{acme_id}/dashboards", json={"dashboards": "both"})
@@ -283,10 +283,17 @@ class MachineRegistrationTests(RbacTests):
         self.assertEqual(second["name"], "PGP Line 2")
         self.assertEqual(client.get("/api/customer/overview?device_id=pgp_machine_2").status_code, 200)
 
-    def test_staff_picker_lists_dashboard_company_only(self):
-        machines = self.client("op").get("/api/customer/machines").json()["machines"]
-        ids = [m["device_id"] for m in machines]
-        self.assertEqual(ids, ["pgp_machine"])
+    def test_staff_picker_lists_every_machine_but_disabled_ones(self):
+        def ids(user):
+            return {m["device_id"] for m in self.client(user).get("/api/customer/machines").json()["machines"]}
+        everything = ids("op")
+        self.assertIn("pgp_machine", everything)
+        self.assertGreater(len(everything), 1)
+        # A machine suspended by the provider or disabled by its organisation is not offered.
+        with db.transaction() as conn:
+            conn.execute("UPDATE devices SET status = 'suspended' WHERE device_id = 'pgp_machine'")
+        self.assertNotIn("pgp_machine", ids("op"))
+        self.assertNotIn("pgp_machine", ids("pgp_view"))
 
 
 class AdminLandingTests(RbacTests):

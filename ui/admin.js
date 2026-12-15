@@ -125,12 +125,12 @@ function renderCompanies() {
 
 const DASHBOARD_OPTIONS = [
   ["main", "Main dashboard"],
-  ["customer", "PGP dashboard"],
+  ["customer", "Consumer dashboard"],
   ["both", "Both"],
 ];
 const DASHBOARD_CONFIRM = {
   main: "gets the main dashboard only.",
-  customer: "gets the PGP dashboard only.\n\nIts users lose the machine dashboard, including live control of machines.",
+  customer: "gets the consumer dashboard only.\n\nIts users lose the machine dashboard, including live control of machines.",
   both: "gets both dashboards.",
 };
 
