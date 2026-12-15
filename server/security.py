@@ -125,7 +125,7 @@ def validate_role(role: str, company_id: int | None) -> None:
 
 # The provider chooses, per organisation, which dashboards its users get:
 #   main      the machine dashboard (ui/): live view, camera, control panel
-#   customer  the PGP dashboard (customer_ui/): usage report, job history, logs
+#   customer  the consumer dashboard (customer_ui/): usage report, job history, logs
 #   both      both, with a link between them
 DASHBOARD_CHOICES = ("main", "customer", "both")
 

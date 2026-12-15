@@ -652,7 +652,7 @@ def overview(device_id: str, window: str, *, now: datetime | None = None) -> dic
         result = {
             "server_time": iso_utc(now_utc),
             "device_id": device_id,
-            "machine_label": os.getenv("CUSTOMER_MACHINE_LABEL", "").strip() or device_id,
+            "machine_label": config.machine_label(device_id),
             "loaded_file": loaded_file(device_id),
             "machine_hours": _machine_hours(device_id),
             "machine_hours_scope": "device",

@@ -529,6 +529,13 @@ def revoke_all_device_credentials(device_id: str) -> int:
         ).rowcount, 0)
 
 
+def device_name(device_id: str) -> str | None:
+    """The name given to a machine on /admin, if any."""
+    with connection() as conn:
+        row = conn.execute("SELECT name FROM devices WHERE device_id = ?", (device_id,)).fetchone()
+    return (row[0] or None) if row else None
+
+
 def device_status(device_id: str) -> str | None:
     with connection() as conn:
         row = conn.execute("SELECT status FROM devices WHERE device_id = ?", (device_id,)).fetchone()
@@ -1297,6 +1304,17 @@ def set_company_disabled(device_id: str, disabled: bool) -> bool:
             "UPDATE devices SET company_disabled = ? WHERE device_id = ?",
             (1 if disabled else 0, device_id),
         ).rowcount > 0
+
+
+def hidden_device_ids() -> set[str]:
+    """Machines no dashboard lists: suspended by the provider, or disabled by
+    their organisation's admin."""
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT device_id FROM devices
+               WHERE COALESCE(status, '') = 'suspended' OR COALESCE(company_disabled, 0) = 1"""
+        ).fetchall()
+    return {r[0] for r in rows}
 
 
 def company_device_ids(company_id: int) -> list[str]:

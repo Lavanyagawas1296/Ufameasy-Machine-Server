@@ -60,13 +60,18 @@ def customer_dashboard_company_ids() -> list[int]:
 
 
 def _visible_device_ids(user: CurrentUser) -> list[str] | None:
-    """Staff see the machines of every organisation with the PGP dashboard
-    (None: no organisation has it yet)."""
+    """Machines this account can pick, never a disabled or suspended one.
+
+    Staff get every machine, the most recently reporting first (None: no
+    machine is registered yet). Customers get their organisation's.
+    """
+    hidden = db.hidden_device_ids()
     allowed = user.allowed_device_ids()
     if allowed is None:
-        ids = sorted({d for c in customer_dashboard_company_ids() for d in db.company_device_ids(c)})
-        return ids or None
-    return allowed
+        rows = [r for r in db.list_company_devices(None) if r["device_id"] not in hidden]
+        rows.sort(key=lambda r: r.get("last_seen") or "", reverse=True)
+        return [r["device_id"] for r in rows] or None
+    return [d for d in allowed if d not in hidden]
 
 
 def resolve_customer_device(user: CurrentUser, requested: str | None = None) -> str | None:

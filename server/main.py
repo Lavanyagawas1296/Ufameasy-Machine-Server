@@ -26,7 +26,7 @@ from server.state_store import state
 from contextlib import asynccontextmanager
 from server.mqtt_client import start_mqtt
 from server.routes import router
-from server.customer_routes import router as customer_router, customer_dashboard_company_ids
+from server.customer_routes import router as customer_router
 from server.ws_manager import manager
 from server.db import init_db
 from server.db import mark_rmc_inflight_unknown
@@ -359,8 +359,7 @@ def root(request: Request, view: str | None = None):
     # Which dashboards a customer has is set per organisation on /admin
     # (security.company_dashboards) and shows up here as permissions.
     machine = user is not None and user.has(security.VIEW_MACHINE_DASHBOARD)
-    customer = user is not None and user.has(VIEW_CUSTOMER_DASHBOARD) and (
-        not user.is_internal or bool(customer_dashboard_company_ids()))
+    customer = user is not None and user.has(VIEW_CUSTOMER_DASHBOARD)
     if user is None:
         response = RedirectResponse("/login", status_code=303)
     elif view == "machine" and machine:
@@ -396,8 +395,7 @@ def _no_store(response: Response) -> Response:
 @app.get("/api/me")
 def me(user: CurrentUser = Depends(security.current_user)):
     # Which dashboards this user can open, for the links between them.
-    customer = user.has(VIEW_CUSTOMER_DASHBOARD) and (
-        not user.is_internal or bool(customer_dashboard_company_ids()))
+    customer = user.has(VIEW_CUSTOMER_DASHBOARD)
     return {**user.public(), "company_dashboard": customer,
             "machine_dashboard": user.has(security.VIEW_MACHINE_DASHBOARD)}
 
