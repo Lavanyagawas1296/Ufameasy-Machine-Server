@@ -402,17 +402,58 @@ function renderKpis(d) {
 
 // ---------------------------------------------------------------- parts by mould
 // Shown exactly as UFAMeasy counts them (server: production_report in customer_report.py).
+// Per mould: how many times it was hardened, then one entry per hardening
+// (newest first) with its time, operator and result, and each face / edge
+// it covered with that file's result, run time and retries.
+const ENTRY_STATE = { complete: "Complete", partial: "Partial", in_progress: "In progress" };
+const FILE_RESULT = {
+  completed: "Completed", stopped: "Stopped", failed: "Failed", aborted: "Stopped",
+  running: "Running", paused: "Paused", open: "Not finished",
+};
+const ORDINAL = ["1st", "2nd", "3rd"];
+function ordinal(n) { return ORDINAL[n - 1] || `${n}th`; }
+function resultLabel(value) { return FILE_RESULT[value] || (value ? value[0].toUpperCase() + value.slice(1) : "—"); }
+
+function triesNote(file) {
+  if (!file.tries || file.tries < 2) return "";
+  const earlier = (file.earlier || []).map((e, i) =>
+    `${ordinal(i + 1)} ${String(resultLabel(e.status)).toLowerCase()}${e.reason ? `: ${e.reason}` : ""}`);
+  return `${file.tries} tries${earlier.length ? ` (${earlier.join(", ")})` : ""}`;
+}
+
 function renderParts(d) {
   const box = $("partsList"), p = d.production || { parts: 0, moulds: [] };
+  const showOperator = d.operator_visible !== false;
   clear(box);
   for (const mould of p.moulds) {
-    box.append(el("div", { class: "part-row" }, [
-      el("span", { class: "part-row-name", text: mould.mould }),
-      el("strong", { text: plural(mould.parts, "part") }),
+    const entries = (mould.entries || []).map((entry) => {
+      const head = el("div", { class: "entry-head" }, [
+        el("strong", { class: "entry-no", text: entry.count_number ? `#${entry.count_number}` : "#" }),
+        el("span", { text: entry.counted_at ? fmtDateTime(new Date(entry.counted_at)) : "—" }),
+        showOperator && entry.operator && entry.operator !== "—" ? el("span", { text: entry.operator }) : null,
+        el("span", { class: `entry-state state-${entry.state}`, text: ENTRY_STATE[entry.state] || entry.state }),
+      ].filter(Boolean));
+      const files = (entry.files || []).map((file) => {
+        const reason = file.result !== "completed" && file.reason ? ` (${file.reason})` : "";
+        return el("div", { class: "entry-file" }, [
+          el("span", { class: "entry-file-name", text: file.label }),
+          el("span", { class: `entry-result result-${file.result}`, text: resultLabel(file.result) + reason }),
+          el("span", { class: "nowrap", text: duration(file.run_seconds) }),
+          el("span", { class: "entry-tries", text: triesNote(file) }),
+        ]);
+      });
+      return el("div", { class: "part-entry" }, [head, ...files]);
+    });
+    box.append(el("div", { class: "part-mould" }, [
+      el("div", { class: "part-row" }, [
+        el("span", { class: "part-row-name", text: mould.mould }),
+        el("strong", { text: `hardened ${mould.parts === 1 ? "once" : `${fmtNumber.format(mould.parts)} times`}` }),
+      ]),
+      ...entries,
     ]));
   }
   $("partsEmpty").hidden = p.moulds.length > 0;
-  setText("partsHint", "");
+  setText("partsHint", p.parts ? `${plural(p.parts, "part")} in this period` : "");
 }
 
 const STATE_LABELS = { running: "Running", paused: "Paused", idle: "Idle", off: "Off" };
