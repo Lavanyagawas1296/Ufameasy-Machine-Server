@@ -36,6 +36,16 @@ async function initMachinePicker() {
   let data;
   try {
     const res = await fetch(api("machines"), { credentials: "same-origin" });
+    if (res.status === 404 && deviceParam) {
+      // A machine this account cannot see (picked by another login on this
+      // browser, or an old link): forget it and show the account's own.
+      try { localStorage.removeItem(DEVICE_STORAGE_KEY); } catch { /* private mode */ }
+      const params = new URLSearchParams(location.search);
+      params.delete("device_id");
+      const query = params.toString();
+      location.replace(location.pathname + (query ? "?" + query : "") + location.hash);
+      return;
+    }
     if (!res.ok) return;
     data = await res.json();
   } catch { return; }
