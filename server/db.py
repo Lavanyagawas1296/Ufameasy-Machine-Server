@@ -674,6 +674,27 @@ def list_sessions(device_id: str | None = None) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+def session_ids_that_ran(device_id: str) -> set[str]:
+    """Sessions of a machine in which a named file really ran.
+
+    A session is one machine connection, so many never run anything. Sessions
+    with no recorded state (older data, or samples past their retention) are
+    kept when they name a file and were closed.
+    """
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT s.session_id FROM sessions s
+               LEFT JOIN runtime_log r ON r.session_id = s.session_id
+               WHERE s.device_id = ?
+                 AND lower(COALESCE(s.file_name, '')) NOT IN ('', 'unknown', 'untitled')
+               GROUP BY s.session_id, s.status
+               HAVING SUM(CASE WHEN lower(r.execution_state) = 'running' THEN 1 ELSE 0 END) > 0
+                   OR (COUNT(r.execution_state) = 0 AND s.status <> 'running')""",
+            (device_id,),
+        ).fetchall()
+    return {r[0] for r in rows}
+
+
 def session_device_id(session_id: str) -> str | None:
     """The machine a job belongs to, for per-company access checks."""
     with connection() as conn:

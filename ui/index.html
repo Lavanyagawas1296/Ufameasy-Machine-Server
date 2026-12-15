@@ -850,7 +850,7 @@
     /* Live Telemetry Sparklines Row */
     .telemetry-row {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 12px;
       margin-bottom: 16px;
     }
@@ -1340,7 +1340,7 @@
     /* Previous Trends Page */
     .diff-grid {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 12px;
       margin-bottom: 16px;
     }
@@ -1378,6 +1378,7 @@
     .diff-card .change.down { color: var(--red); }
     .diff-card .change.flat { color: var(--muted); }
 
+    .trends-grid-lg > :last-child { grid-column: 1 / -1; }
     .trends-grid-lg {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2019,6 +2020,7 @@
       .kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       .center-grid { grid-template-columns: 1fr; }
       .telemetry-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .telemetry-row > :last-child, .diff-grid > :last-child { grid-column: 1 / -1; }
       .bottom-grid { grid-template-columns: 1fr; }
       .trends-grid-lg { grid-template-columns: 1fr; }
       .diff-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2271,10 +2273,16 @@
 
       /* Center Grid (Camera + Machine Pos) */
       .center-grid {
-        grid-template-columns: 1fr;
+        display: flex;
+        flex-direction: column;
         gap: 12px;
         margin-bottom: 12px;
       }
+      /* Phone order: Equipment State, Machine Position, then Live camera. */
+      .center-grid > .side-stack { display: contents; }
+      .center-grid > .side-stack > .panel-card:nth-child(2) { order: 1; }
+      .center-grid > .side-stack > .panel-card:nth-child(1) { order: 2; }
+      .center-grid > .camera-card { order: 3; }
       .camera-idle-view {
         min-height: 220px;
         padding: 20px 14px;
@@ -2553,10 +2561,12 @@
     .equip-item .status-pill.on,
     .equip-item .status-pill.off { background: #fff; color: #000; border-color: rgba(0, 0, 0, .15); }
     @media (max-width: 768px) {
-      .equip-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-      .equip-item { padding: 12px 6px; }
-      .equip-name { font-size: 15px; }
-      .equip-item .status-pill { font-size: 14px; padding: 3px 10px; }
+      .equip-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+      .equip-item { padding: 8px 2px; gap: 5px; border-radius: 10px; }
+      .equip-icon { width: 26px; height: 26px; border-radius: 8px; }
+      .equip-icon svg { width: 15px; height: 15px; }
+      .equip-name { font-size: 12px; }
+      .equip-item .status-pill { font-size: 11px; padding: 2px 8px; }
     }
 
     /* Powder feeder: what the machine really reports (on/off, last purge) */
@@ -2573,6 +2583,19 @@
     .log-info { background: var(--panel3); color: var(--muted); }
     .log-warning { background: #fef3c7; color: #92400e; }
     .log-error { background: #fee2e2; color: #b91c1c; }
+    /* Phone header: row 1 = logo, machine, status, avatar; row 2 = links (scrolls sideways). */
+    @media (max-width: 768px) {
+      .topbar { height: auto; flex-wrap: wrap; row-gap: 6px; padding: 8px 12px; }
+      .topbar-left { flex: 1 1 0; min-width: 0; }
+      .device-select-wrap { flex: 1 1 auto; max-width: none; min-width: 0; }
+      .topbar-time, .user-chip-text { display: none; }
+      .topbar-right { display: contents; }
+      .topbar .user-chip { flex: none; }
+      .topbar .action-btn { font-size: 12px; padding: 4px 10px !important; }
+      .topbar #companyDashLink { margin-left: 0; }
+      .topbar > .topbar-right > a, .topbar > .topbar-right > #logoutBtn { order: 5; }
+      .topbar::after { content: ""; order: 4; flex-basis: 100%; height: 0; }
+    }
   </style>
 </head>
 <body>
@@ -2581,7 +2604,7 @@
   <!-- SIDEBAR -->
   <aside class="sidebar">
     <div class="brand">
-      <img src="/customer-assets/unnati.svg" alt="Logo">
+      <img src="/customer-assets/Unnati.png" alt="Logo">
       <div>
         <div class="brand-title">UFAM<span>easy</span></div>
         <div class="brand-subtitle">Machine Server</div>
@@ -2629,7 +2652,7 @@
     <header class="topbar">
       <div class="topbar-left">
         <div class="mobile-brand-logo" title="UFAMeasy Machine Server">
-          <img src="/customer-assets/unnati.svg" alt="UFAMeasy">
+          <img src="/customer-assets/Unnati.png" alt="UFAMeasy">
         </div>
         <div class="device-select-wrap">
           <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
@@ -2767,12 +2790,6 @@
             <div class="camera-frame">
               <iframe id="cameraWebRtc" title="Live machine camera stream" allow="autoplay; fullscreen" style="display:none;border:0;"></iframe>
               <div id="cameraPlaceholder" class="camera-placeholder">Connecting to live feed stream&hellip;</div>
-              <button class="cam-overlay-btn" id="camOverlayFsBtn" type="button" title="Maximize Live Stream">
-                <svg id="camOverlayFsIcon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
-                </svg>
-                <span id="camOverlayFsText">Maximize</span>
-              </button>
             </div>
           </div>
         </div>
@@ -3149,16 +3166,23 @@
       </div>
     </main>
 
-    <!-- PAGE 2: PARAMETERS -->
+    <!-- PAGE 2: PARAMETERS (hidden from the menu; opened from History) -->
     <main class="view-page" id="view-params">
       <div class="page-header">
         <div class="page-header-text">
-          <div class="eyebrow">Snapshot Inspection</div>
-          <h1>Process Parameters</h1>
-          <p>Live snapshot data across all layers and slices</p>
+          <div class="eyebrow">Job Parameters</div>
+          <h1 id="histPanelTitle">Job settings</h1>
+          <p id="histPanelSub">Settings read from the G-code file of this job</p>
         </div>
+        <button class="action-btn" id="histPanelClose" type="button">&larr; Back to History</button>
       </div>
 
+      <div id="histParamsPanel" class="panel-card">
+        <div id="histPanelContent"><div class="hist-panel-empty">Open History and choose View job settings.</div></div>
+      </div>
+
+      <!-- Live snapshot table: kept for the incoming data, not shown -->
+      <div style="display:none;">
       <div class="toolbar">
         <input id="searchInput" class="search" type="search" placeholder="Search Param ID or Field..." autocomplete="off">
         <select id="sliceFilter" class="filter-sel"><option value="">All Slices</option></select>
@@ -3173,6 +3197,7 @@
           </thead>
           <tbody id="tableBody"></tbody>
         </table>
+      </div>
       </div>
     </main>
 
@@ -3190,19 +3215,6 @@
         <div class="empty visible">Select a device to view recorded session history.</div>
       </div>
 
-      <!-- Inline session params panel (shown below the selected session card) -->
-      <div id="histParamsPanel" class="hist-params-panel">
-        <div class="hist-panel-head">
-          <div class="hist-panel-title">
-            <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/></svg>
-            <span id="histPanelTitle">Session Parameters</span>
-          </div>
-          <button class="hist-panel-close" id="histPanelClose" title="Close">&times;</button>
-        </div>
-        <div class="hist-panel-body">
-          <div id="histPanelContent"></div>
-        </div>
-      </div>
     </main>
 
     <!-- PAGE 4: MACHINE ACCESS -->
@@ -3279,14 +3291,9 @@
           <div class="val" id="hMeltVal">--</div>
           <div class="change flat" id="hMeltChg">Waiting for data</div>
         </div>
-        <div class="diff-card">
-          <div class="label">Powder Delivery</div>
-          <div class="val" id="hPowderVal">--</div>
-          <div class="change flat" id="hPowderChg">Waiting for data</div>
-        </div>
       </div>
 
-      <!-- 4 Large Telemetry Charts -->
+      <!-- Large Telemetry Charts -->
       <div class="trends-grid-lg">
         <div class="trend-card-lg">
           <div class="head"><span>Laser Power (%)</span><span style="color:var(--accent);">[LIVE]</span></div>
@@ -3687,8 +3694,7 @@
   const trendDefinitions = [
     { chartId: "trendLaser", valueId: "trendLaserValue", suffix: "%", keys: ["laser_power_pct", "laser_power", "DS010"] },
     { chartId: "trendMelt", valueId: "trendMeltValue", suffix: "", keys: ["melt_pool_high"] },
-    { chartId: "trendFeed", valueId: "trendFeedValue", suffix: "%", keys: ["feed_override_pct", "feed_override"] },
-    { chartId: "trendPowder", valueId: "trendPowderValue", suffix: "", keys: ["powder_feeder_rate", "powder_feed_rate", "powder_flow_rate"] }
+    { chartId: "trendFeed", valueId: "trendFeedValue", suffix: "%", keys: ["feed_override_pct", "feed_override"] }
   ];
   let trendHistory = Object.fromEntries(trendDefinitions.map(def => [def.chartId, []]));
 
@@ -3726,6 +3732,10 @@
 
     document.querySelectorAll('.side-nav button, .mobile-bottom-nav button').forEach(btn => btn.classList.remove('active'));
     document.querySelectorAll(`.side-nav button[data-view="${name}"], .mobile-bottom-nav button[data-view="${name}"]`).forEach(btn => btn.classList.add('active'));
+
+    if (name === 'history') {
+      refreshSessions();
+    }
 
     if (name === 'trends') {
       renderPreviousTrends();
@@ -3808,7 +3818,10 @@
 
   // One place that decides how the page looks when the machine is on/offline.
   function applyMachineOnline(online, st) {
+    const changed = machineOffline === online;
     machineOffline = !online;
+    // The running/interrupted label in History depends on this.
+    if (changed) refreshSessions();
     document.body.classList.toggle('machine-offline', !online);
     renderPowderFeeder();
     const sideText = document.getElementById('sideMachineText');
@@ -4141,7 +4154,6 @@
     const lPts = trendHistory['trendLaser'] || [];
     const fPts = trendHistory['trendFeed'] || [];
     const mPts = trendHistory['trendMelt'] || [];
-    const pPts = trendHistory['trendPowder'] || [];
 
     const setBig = (id, bigId, pts, sfx) => {
       const el = document.getElementById(id);
@@ -4159,7 +4171,6 @@
     setBig('hLaserVal', 'hLaserBig', lPts, '%');
     setBig('hFeedVal', 'hFeedBig', fPts, '%');
     setBig('hMeltVal', 'hMeltBig', mPts, '');
-    setBig('hPowderVal', 'hPowderBig', pPts, '');
 
     const drawLg = (svgId, pts, strokeColor) => {
       const svg = document.getElementById(svgId);
@@ -4217,7 +4228,7 @@
     const grid = document.getElementById('rtLiveGrid');
     if (!grid) return;
     grid.innerHTML = '';
-    const skip = new Set(['laser_enabled', 'gas_enabled', 'shielding_enabled', 'pf_gas_on', 'current_file', 'connection_state', 'laser_power_pct', 'machine_connected', 'progress_pct', 'remaining_time', 'time_remaining', 'remaining_seconds', 'DS028', 'xma', 'xmr', 'xwa', 'xwr', 'laser_on', 'session_id', 'id', 'powder_enabled', 'light_enabled']);
+    const skip = new Set(['laser_enabled', 'gas_enabled', 'shielding_enabled', 'pf_gas_on', 'current_file', 'connection_state', 'laser_power_pct', 'machine_connected', 'progress_pct', 'remaining_time', 'time_remaining', 'remaining_seconds', 'DS028', 'xma', 'xmr', 'xwa', 'xwr', 'laser_on', 'session_id', 'id', 'powder_enabled', 'light_enabled', 'powder_feeder_rate', 'powder_feed_rate', 'powder_flow_rate']);
     let count = 0;
     Object.entries(data).forEach(([k, v]) => {
       if (skip.has(k) || v == null) return;
@@ -4342,53 +4353,35 @@
   }
 
   // Session replay fetch
-  // Track which session's params panel is open
+  // Job settings are shown on the Parameters page, opened from a History card.
   let histOpenSessionId = null;
 
-  // Close the inline history params panel
   function closeHistPanel() {
-    const panel = document.getElementById('histParamsPanel');
-    if (panel) panel.classList.remove('visible');
-    // de-activate the button
-    document.querySelectorAll('.session-view-btn.active').forEach(b => b.classList.remove('active'));
     histOpenSessionId = null;
+    switchTab('history');
   }
 
   document.getElementById('histPanelClose')?.addEventListener('click', closeHistPanel);
 
-  // Render session params inside the History page inline panel (no tab switch, no overview update)
-  async function fetchSessionDetails(sessionId, sessionSummary = {}, autoSwitch = true) {
+  async function fetchSessionDetails(sessionId, sessionSummary = {}) {
     if (!deviceSelect.value) return;
-
-    // If already open for this session, toggle closed
-    if (histOpenSessionId === sessionId) {
-      closeHistPanel();
-      return;
-    }
-
-    const panel = document.getElementById('histParamsPanel');
     const panelTitle = document.getElementById('histPanelTitle');
+    const panelSub = document.getElementById('histPanelSub');
     const panelContent = document.getElementById('histPanelContent');
-    if (!panel || !panelTitle || !panelContent) return;
+    if (!panelTitle || !panelSub || !panelContent) return;
 
-    // Mark button active
-    document.querySelectorAll('.session-view-btn').forEach(b => {
-      b.classList.toggle('active', b.dataset.sid === sessionId);
-    });
-
-    panelTitle.textContent = `Job settings — ${sessionSummary.file_name || 'Unnamed job'}`;
-    panelContent.innerHTML = '<div class="hist-panel-empty">Loading parameters…</div>';
-    // Open the panel directly under the card that was clicked.
-    const card = document.querySelector(`.session-view-btn[data-sid="${CSS.escape(sessionId)}"]`)?.closest('.session-item');
-    if (card) card.after(panel);
-    panel.classList.add('visible');
-    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
+    panelTitle.textContent = `Job settings \u2014 ${sessionSummary.file_name || 'Unnamed job'}`;
+    panelSub.textContent = `${deviceSelect.value} \u2022 started ${formatDateTime(sessionSummary.started_at)}`;
+    panelContent.innerHTML = '<div class="hist-panel-empty">Loading parameters\u2026</div>';
     histOpenSessionId = sessionId;
+    switchTab('params');
+    document.querySelectorAll('button[data-view="history"]').forEach(b => b.classList.add('active'));
+    window.scrollTo(0, 0);
 
     try {
       const res = await fetch(`/sessions/${encodeURIComponent(sessionId)}/gcode-params`);
       const data = res.ok ? await res.json() : { sections: [] };
+      if (histOpenSessionId !== sessionId) return;  // another job was chosen meanwhile
       const sections = Array.isArray(data.sections) ? data.sections : [];
       if (!sections.length) {
         panelContent.innerHTML = '<div class="hist-panel-empty">No job settings for this session. Settings are read from the G-code file header; jobs run before this feature, or files without a UFAMeasy header, have none.</div>';
@@ -4397,7 +4390,8 @@
       let html = '<div class="gp-grid">';
       sections.forEach(sec => {
         html += `<section class="gp-section"><h4>${escapeHtml(sec.section)}</h4><dl>`;
-        (sec.params || []).forEach(p => {
+        // UFAMEASY_* lines are internal tracking ids, not job settings.
+        (sec.params || []).filter(p => !String(p.name).startsWith('UFAMEASY_')).forEach(p => {
           html += `<dt>${escapeHtml(p.name)}</dt><dd>${escapeHtml(p.value)}</dd>`;
         });
         html += '</dl></section>';
@@ -4449,8 +4443,11 @@
       const sessions = await res.json();
       if (!sessionList) return;
       sessionList.innerHTML = '';
-      if (!Array.isArray(sessions) || !sessions.length) {
-        sessionList.innerHTML = '<div class="empty visible">No recorded sessions for this device.</div>';
+      // Only files that really ran on the machine: not bare connections, and
+      // not files that were only loaded.
+      const jobs = Array.isArray(sessions) ? sessions.filter(s => s.ran) : [];
+      if (!jobs.length) {
+        sessionList.innerHTML = '<div class="empty visible">No jobs have run on this machine yet.</div>';
         return;
       }
       // Only the newest running session of an online machine is really running;
@@ -4458,7 +4455,7 @@
       // The list is always for the selected machine, whose state the page tracks.
       const machineOnline = !machineOffline;
       let liveMarked = false;
-      sessions.forEach(s => {
+      jobs.forEach(s => {
         const item = document.createElement('div');
         item.className = 'session-item';
         const sid = s.session_id || '';
@@ -4483,7 +4480,7 @@
         `;
         item.querySelector('.session-view-btn').addEventListener('click', (e) => {
           e.stopPropagation();
-          fetchSessionDetails(sid, s, false);
+          fetchSessionDetails(sid, s);
         });
         sessionList.appendChild(item);
       });
@@ -4655,18 +4652,14 @@
 
   function updateFullscreenButtons(isFullscreen) {
     const fsText = document.getElementById("camFsText");
-    const overlayFsText = document.getElementById("camOverlayFsText");
     const compressPath = "M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3";
     const expandPath = "M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3";
 
     if (fsText) fsText.textContent = isFullscreen ? "Minimize" : "Maximize";
-    if (overlayFsText) overlayFsText.textContent = isFullscreen ? "Minimize" : "Maximize";
 
     const fsIcon = document.getElementById("camFsIcon");
-    const overlayIcon = document.getElementById("camOverlayFsIcon");
     const d = isFullscreen ? compressPath : expandPath;
     if (fsIcon) fsIcon.innerHTML = `<path d="${d}"/>`;
-    if (overlayIcon) overlayIcon.innerHTML = `<path d="${d}"/>`;
   }
 
   function toggleCameraFullscreen() {
@@ -4715,7 +4708,6 @@
   });
 
   document.getElementById("cameraFullscreenBtn")?.addEventListener("click", toggleCameraFullscreen);
-  document.getElementById("camOverlayFsBtn")?.addEventListener("click", toggleCameraFullscreen);
 
   // Camera: MediaMTX WebRTC for staff on the private network, HLS relayed by the
   // server for customers and over https. The server is asked every few seconds

@@ -366,16 +366,24 @@ class _Canvas:
 
 def _document(content: bytes, title: str) -> bytes:
     stream = zlib.compress(content)
+    logo = _logo()
+    xobjects = b" /XObject << /Logo 8 0 R >>" if logo else b""
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /PrintScaling /None >> >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Rotate 0 "
-        b"/Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>",
+        b"/Resources << /Font << /F1 4 0 R /F2 5 0 R >>" + xobjects + b" >> /Contents 6 0 R >>",
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
         b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(stream) + stream + b"\nendstream",
         b"<< /Title (" + _pdf_text(title) + b") /Producer (UFAMeasy) >>",
     ]
+    if logo:
+        width, height, rgb, alpha = logo
+        for extra, data in ((b"/ColorSpace /DeviceRGB /SMask 9 0 R", rgb), (b"/ColorSpace /DeviceGray", alpha)):
+            objects.append(b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 "
+                           b"%s /Filter /FlateDecode /Length %d >>\nstream\n" % (width, height, extra, len(data))
+                           + data + b"\nendstream")
     out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
     offsets = []
     for number, body in enumerate(objects, 1):
@@ -391,37 +399,56 @@ def _document(content: bytes, title: str) -> bytes:
 
 # -- sections -------------------------------------------------------------------
 
-LOGO_PATH = Path(__file__).resolve().parent.parent / "customer_ui" / "unnati.svg"
+LOGO_PATH = Path(__file__).resolve().parent.parent / "customer_ui" / "Unnati.png"
 LOGO_HEIGHT = 16.0             # mm, same as the print header
 
 
 @lru_cache(maxsize=1)
-def _logo() -> tuple[float, float, bytes] | None:
-    """The company logo as (width, height, PDF path operators in SVG units), or None.
+def _logo() -> tuple[int, int, bytes, bytes] | None:
+    """The company logo as (width, height, RGB stream, alpha stream), both deflated, or None.
 
-    The SVG uses only absolute M/L/C/Z path commands with an rgb() fill, so each
-    path maps straight onto PDF m/l/c/h operators.
+    PDF keeps transparency in a separate image, so the RGBA PNG is unfiltered and
+    split here. Only 8-bit, non-interlaced RGBA is handled.
     """
     try:
-        svg = LOGO_PATH.read_text(encoding="utf-8")
-    except OSError:
+        data = LOGO_PATH.read_bytes()
+        if data[:8] != b"\x89PNG\r\n\x1a\n" or data[24:29] != bytes((8, 6, 0, 0, 0)):
+            return None
+        width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+        idat, pos = bytearray(), 8
+        while pos < len(data):
+            size = int.from_bytes(data[pos:pos + 4], "big")
+            if data[pos + 4:pos + 8] == b"IDAT":
+                idat += data[pos + 8:pos + 8 + size]
+            pos += size + 12
+        raw = zlib.decompress(bytes(idat))
+    except (OSError, zlib.error):
         return None
-    box = re.search(r'viewBox="\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*"', svg)
-    if not box:
+    stride = width * 4
+    if len(raw) != (stride + 1) * height:
         return None
-    ops: list[str] = []
-    for d, fill in re.findall(r'<path[^>]*?\bd="([^"]*)"[^>]*?\bfill="rgb\(([\d\s,]+)\)"', svg):
-        if re.search(r"[^MLCZ\d\s,.\-eE]", d):
-            return None                                   # a command this converter does not handle
-        r, g, b = (int(part) / 255 for part in fill.split(","))
-        ops.append(f"{r:.3f} {g:.3f} {b:.3f} rg")
-        for command, args in re.findall(r"([MLCZ])([^MLCZ]*)", d):
-            numbers = " ".join(re.findall(r"-?\d*\.?\d+(?:[eE][-+]?\d+)?", args))
-            ops.append({"M": f"{numbers} m", "L": f"{numbers} l", "C": f"{numbers} c", "Z": "h"}[command])
-        ops.append("f")
-    if not ops:
-        return None
-    return float(box.group(1)), float(box.group(2)), "\n".join(ops).encode("ascii")
+    pixels, previous = bytearray(), bytearray(stride)
+    for start in range(0, len(raw), stride + 1):
+        kind, row = raw[start], bytearray(raw[start + 1:start + 1 + stride])
+        for i in range(stride):
+            left = row[i - 4] if i >= 4 else 0
+            up = previous[i]
+            corner = previous[i - 4] if i >= 4 else 0
+            if kind == 1:
+                row[i] = (row[i] + left) & 255
+            elif kind == 2:
+                row[i] = (row[i] + up) & 255
+            elif kind == 3:
+                row[i] = (row[i] + (left + up) // 2) & 255
+            elif kind == 4:                               # Paeth
+                guess = left + up - corner
+                nearest = min((left, up, corner), key=lambda value: abs(guess - value))
+                row[i] = (row[i] + nearest) & 255
+        pixels += row
+        previous = row
+    alpha = bytes(pixels[3::4])
+    del pixels[3::4]
+    return width, height, zlib.compress(bytes(pixels)), zlib.compress(alpha)
 
 
 def _draw_logo(c: _Canvas, x: float, top: float) -> float:
@@ -430,10 +457,10 @@ def _draw_logo(c: _Canvas, x: float, top: float) -> float:
     if logo is None:
         c.round_rect(x, top, LOGO_HEIGHT, LOGO_HEIGHT, 1.5, stroke=TRACK_EDGE, width=0.7, dash=(1.2, 0.9))
         return LOGO_HEIGHT
-    width, height, ops = logo
-    scale = LOGO_HEIGHT / height * _PT                    # SVG units -> points, y flipped
-    c.ops.append(f"q {scale:.5f} 0 0 {-scale:.5f} {_n(c._x(x))} {_n(c._y(top))} cm".encode("ascii") + b"\n" + ops + b"\nQ")
-    return width * LOGO_HEIGHT / height
+    width = LOGO_HEIGHT * logo[0] / logo[1]
+    c.ops.append(f"q {_n(width * _PT)} 0 0 {_n(LOGO_HEIGHT * _PT)} {_n(c._x(x))} "
+                 f"{_n(c._y(top + LOGO_HEIGHT))} cm /Logo Do Q".encode("ascii"))
+    return width
 
 
 def _header(c: _Canvas, report: dict[str, Any], generated: datetime) -> None:

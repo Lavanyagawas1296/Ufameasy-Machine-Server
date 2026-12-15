@@ -238,15 +238,17 @@ class UsageReportPdfTests(unittest.TestCase):
                         "Each file shown once"):
             self.assertNotIn(removed, text)
 
-    def test_logo_is_drawn_from_the_svg(self):
+    def test_logo_is_embedded_from_the_png(self):
         logo = pdf._logo()
-        self.assertIsNotNone(logo, "customer_ui/unnati.svg should convert to PDF paths")
-        width, height, ops = logo
-        self.assertEqual((width, height), (648.0, 716.0))
+        self.assertIsNotNone(logo, "customer_ui/Unnati.png should be an 8-bit RGBA PNG")
+        width, height, rgb, alpha = logo
+        self.assertEqual((width, height), (509, 509))
+        self.assertEqual(len(zlib.decompress(rgb)), width * height * 3)
+        self.assertEqual(len(zlib.decompress(alpha)), width * height)
         _rep, document = self._render()
-        stream = zlib.decompress(re.search(rb"stream\n(.*?)\nendstream", document, re.S).group(1))
-        self.assertIn(ops, stream)
-        self.assertEqual(ops.count(b"\nf"), 4)                 # four filled shapes
+        self.assertIn(rgb, document)
+        self.assertIn(alpha, document)
+        self.assertIn(b"/XObject << /Logo 8 0 R >>", document)
 
     def test_operator_not_recorded_when_server_sends_none(self):
         self._jobs(1, operator="")

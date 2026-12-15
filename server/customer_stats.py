@@ -996,10 +996,30 @@ def _safe_message(event_type: str, payload: object) -> str:
         or values.get("state")
         or values.get("status")
     )
-    label = redact_message(event_type, "UFAMeasy event")
+    label = redact_message(
+        re.sub(r"([a-z])([A-Z])", r"\1 \2", re.sub(r"Event$", "", event_type or "")), "UFAMeasy event"
+    )
     if detail is None:
-        return label
+        # Same idea as the admin log view: show the event's own simple fields
+        # (action, file, ...). Who did it stays out; paths are cut to file names.
+        parts = []
+        for key, value in values.items():
+            if key in _LOG_NOISE_KEYS or value is None or value == "" or isinstance(value, (dict, list)):
+                continue
+            text = str(value)
+            if "path" in key or "file" in key:
+                text = re.split(r"[\\/]", text)[-1]
+            parts.append(f"{key.replace('_', ' ').capitalize()}: {text}")
+            if len(parts) == 4:
+                break
+        return redact_message(f"{label} · {' · '.join(parts)}", label) if parts else label
     return redact_message(f"{label}: {detail}", label)
+
+
+_LOG_NOISE_KEYS = frozenset({
+    "user", "username", "operator", "role", "new_role", "old_role", "source", "category",
+    "event_id", "severity", "timestamp", "event_type", "session_id", "details", "device_id",
+})
 
 
 def customer_logs(

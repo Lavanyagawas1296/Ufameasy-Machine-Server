@@ -6,6 +6,48 @@ This page covers what changed since your `ADMIN_MACHINES_SPEC.md`, what you rece
 
 **Deploy from branch `lavanya/production-ready`.** It already contains everything from `sanjay/docker-deploy`.
 
+## The whole process, in order
+
+**Part A: once, on the VPS (DevOps)**
+
+1. Set up the Tailscale policy, then the VPS itself (`DEPLOY_VPS.md`, Steps 1 and 2).
+2. Clone branch `lavanya/production-ready` into `~/ufameasy` (Step 3).
+3. Save the `.env` you received as `~/ufameasy/.env` and fill in `TAILSCALE_IP` (Step 4.1).
+4. Create the broker's `server` account. Its password must equal `MQTT_PASSWORD` in `.env` (Step 4.2).
+5. Create `deploy/mediamtx/mediamtx.yml` with the VPS IP and the publish password (Step 4.3).
+6. Run `docker compose up -d --build`, then create the first super admin (Step 5).
+7. Send Lavanya the VPS Tailscale IP and the super admin login.
+
+**Part B: for every machine**
+
+| # | Who | What |
+| --- | --- | --- |
+| 1 | Lavanya | On `/admin`: add the company, then **Add machine**. A box shows the password and a command, once. |
+| 2 | DevOps | Run that command in `~/ufameasy` on the VPS. It creates the machine's MQTT account. |
+| 3 | DevOps | Create a single-use Tailscale key for the PC; join the PC to Tailscale with it (Step 6.1 and 6.2). |
+| 4 | Lavanya | Put the VPS IP and the publish password into UFAMeasy's `.env` on the PC, then restart UFAMeasy. |
+| 5 | Lavanya | In UFAMeasy, open **Connect Machine** and enter the device ID and password. Three green ticks mean it is connected. |
+
+Step 2 must come before step 5, or Connect Machine says that the MQTT broker refused the machine.
+
+### The machine already has a device ID
+
+Keep the same ID. Never make a second ID for the same machine: its history would be split. What to do depends on the server it connects to:
+
+| Situation | What to do |
+| --- | --- |
+| It was used with another server (for example the test PC) and now moves to the VPS | The VPS starts with an empty database, so do all of part B with the **same ID**. The old password does not work on the VPS; use the new one. |
+| It is already listed on this server's `/admin`, but the password is lost or was never set | Press **Rotate password**, then do part B from step 2. The old password stops working. |
+| It is already connected to this server | Nothing. UFAMeasy remembers its login. |
+| The PC is replaced, the machine stays the same | **Rotate password**, then part B from step 2 on the new PC, with the same ID. |
+| The ID contains capital letters (for example `LAM_DED_sinnar`) | **Add machine** accepts small letters only. Run the command below, then press **Rotate password** on `/admin` and do part B from step 2. |
+
+```bash
+docker compose exec server python -m server.manage seed-tenant --company "Unnati 5D" --site "Main Site" --device LAM_DED_sinnar
+```
+
+Old job history does not move to the VPS by itself. If it is needed, tell Lavanya **before** the VPS is in use: the old database has to be restored there first.
+
 ## 1. Who does what
 
 | Task | Who |

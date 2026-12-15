@@ -910,7 +910,8 @@ def list_sessions(request: Request, device_id: str | None = None):
     device_id = device_id.strip() if device_id and device_id.strip() else None
     if device_id:
         _device_access(device_id, request)
-        return db.list_sessions(device_id)
+        ran = db.session_ids_that_ran(device_id)
+        return [{**s, "ran": s["session_id"] in ran} for s in db.list_sessions(device_id)]
     allowed = current_user(request).allowed_device_ids()
     sessions = db.list_sessions(None)
     if allowed is None:

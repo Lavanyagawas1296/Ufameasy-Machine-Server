@@ -419,7 +419,7 @@ class CustomerApiTests(unittest.TestCase):
         self.assertEqual(messages, [
             "Print job resumed",
             "Print job paused",
-            "SystemStateEvent: No Action",
+            "System State: No Action",
             "Machine connecting",
             "Machine connected",
         ])

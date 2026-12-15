@@ -80,6 +80,16 @@ button { cursor: pointer; }
 .mobile-title-sub { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .header-meta { grid-column: 3; margin: 0; display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
 .header-meta form { margin: 0; }
+.header-links { display: flex; align-items: center; gap: 10px; }
+@media (max-width: 639px) {
+  .header-meta { display: contents; }
+  .header-meta form { grid-column: 3; grid-row: 1; }
+  .header-links { grid-column: 1 / -1; grid-row: 2; justify-content: center; gap: 18px; font-size: 13px; }
+  .header-links:not(:has(a:not([hidden]))) { display: none; }
+  .timeline-row { grid-template-columns: minmax(0, 1fr); }
+  .day-note { grid-column: 1; }
+  .kpis > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
 .link-button {
   display: inline-flex; align-items: center; justify-content: center;
   width: 44px; height: 44px; min-height: 44px; border-radius: 999px; border: 0;
@@ -448,7 +458,7 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
     gap: 20px; min-height: 64px; padding: 0;
   }
   .brand { align-items: center; gap: 10px; }
-  .brand-logo { width: 29px; height: 32px; flex: none; }
+  .brand-logo { width: 32px; height: 32px; flex: none; }
   .product-name { font-weight: 600; font-size: 1.25rem; color: var(--navy); }
   .product-sub { color: var(--muted); font-size: 14px; }
   .page-nav {
@@ -537,7 +547,7 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
 
   /* Header */
   .print-header { display: grid; grid-template-columns: 16mm minmax(0,1fr) auto; column-gap: 4mm; align-items: start; height: 20mm; border-bottom: .9pt solid var(--navy); flex: none; }
-  .print-logo { display: block; width: 14.5mm; height: 16mm; }
+  .print-logo { display: block; width: 16mm; height: 16mm; }
   .print-h1 { font-size: 20pt; font-weight: 700; line-height: 1; padding-top: 1mm; }
   .print-sub { font-size: 10pt; color: var(--muted); margin-top: 1.5mm; }
   .print-meta { margin: 0; padding-top: 1mm; font-size: 10pt; text-align: right; }
