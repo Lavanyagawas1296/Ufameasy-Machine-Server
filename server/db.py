@@ -1219,11 +1219,23 @@ def telemetry_retention_days() -> int:
     return max(days, 0)
 
 
+# telemetry_events.timestamp older than a cutoff date (PostgreSQL). ISO values
+# ("2026-12-14T...") compare by their date; the machine's "14/12/2026 06:16 PM"
+# is read as day/month/year. Anything else is kept.
+_TELEMETRY_OLDER_THAN = (
+    "(CASE"
+    " WHEN timestamp ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN substr(timestamp, 1, 10) < ?"
+    " WHEN timestamp ~ '^[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}'"
+    " THEN to_date(split_part(timestamp, ' ', 1), 'DD/MM/YYYY') < CAST(? AS date)"
+    " ELSE FALSE END)"
+)
+
+
 def purge_old_telemetry(retention_days: int | None = None, *, now: datetime | None = None) -> dict[str, int]:
     """Delete machine time-series older than *retention_days*; returns rows removed per table.
 
-    Compares on the calendar date (``YYYY-MM-DD`` prefix), which every stored
-    timestamp format starts with (``...Z``, ``+00:00`` or legacy local time).
+    Compares calendar dates. Server-stamped columns are ISO (``YYYY-MM-DD...``);
+    machine events use the machine's ``dd/mm/yyyy`` local time.
     Deletes in batches so a large backlog never holds one long lock.
     In the SQLite fallback ``telemetry_events`` is UFAMeasy's own file on the
     machine PC, so it is never touched there.
@@ -1236,18 +1248,22 @@ def purge_old_telemetry(retention_days: int | None = None, *, now: datetime | No
     # A plain text comparison (no COLLATE) so the recorded_at/timestamp indexes
     # are used. Every value starts with YYYY-MM-DD, which sorts the same under
     # byte order and the usual locale collations.
-    targets = [("runtime_log", "recorded_at"), ("slice_data", "recorded_at")]
+    targets = [("runtime_log", "recorded_at < ?"), ("slice_data", "recorded_at < ?")]
     if postgres:
-        targets.append(("telemetry_events", "timestamp"))
+        # The machine writes its own local time, "dd/mm/yyyy hh:mm:ss AM", which
+        # does not sort as text: compare real dates, and never delete a value
+        # whose format is not recognised.
+        targets.append(("telemetry_events", _TELEMETRY_OLDER_THAN))
     removed: dict[str, int] = {}
-    for table, column in targets:
+    for table, condition in targets:
+        params = (cutoff,) * condition.count("?")
         total = 0
         while True:
             with transaction() as conn:
                 count = conn.execute(
                     f"DELETE FROM {table} WHERE id IN (SELECT id FROM {table}"
-                    f" WHERE {column} < ? LIMIT {_PURGE_BATCH})",
-                    (cutoff,),
+                    f" WHERE {condition} LIMIT {_PURGE_BATCH})",
+                    params,
                 ).rowcount
             total += max(count or 0, 0)
             if not count or count < _PURGE_BATCH:
