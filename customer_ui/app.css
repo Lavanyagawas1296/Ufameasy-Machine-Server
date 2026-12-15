@@ -654,7 +654,31 @@ pre { max-height: 460px; overflow: auto; white-space: pre-wrap; background: #F7F
 
 .part-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
 .part-row:first-child { border-top: 0; }
-.part-row-name { font-weight: 600; overflow-wrap: anywhere; }
+.part-row-name { font-weight: 700; font-size: 17px; overflow-wrap: anywhere; }
+.part-mould { border-top: 1px solid var(--border); }
+.part-mould:first-child { border-top: 0; }
+.mould-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 4px; border: 0;
+  background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; border-radius: 10px; }
+.mould-row:hover { background: #f1f5f9; }
+.mould-row .part-row-name { flex: 1; }
+.mould-chevron { font-size: 24px; line-height: 1; width: 16px; transition: transform .15s; }
+.mould-row[aria-expanded="true"] .mould-chevron { transform: rotate(90deg); }
+.mould-count { font-size: 19px; }
+.mould-runs { padding: 0 0 12px 32px; }
+.runs-table { width: 100%; border-collapse: collapse; }
+.runs-table th { text-align: left; font-size: 14px; padding: 8px 10px; background: #f8fafc; }
+.runs-table td { padding: 8px 10px; border-top: 1px solid var(--border); font-weight: 500; }
+.entry-state { padding: 1px 10px; border-radius: 999px; font-size: 14px; font-weight: 700; }
+.state-complete { background: #dcfce7; color: #14532d; }
+.state-partial { background: #ffedd5; color: #7c2d12; }
+.state-in_progress { background: #dbeafe; color: #1e3a8a; }
+@media (max-width: 720px) {
+  .mould-runs { padding-left: 0; }
+  .runs-table thead { display: none; }
+  .runs-table tr { display: block; padding: 8px 0; border-top: 1px solid var(--border); }
+  .runs-table td { display: flex; justify-content: space-between; gap: 12px; border: 0; padding: 3px 4px; }
+  .runs-table td::before { content: attr(data-label); font-weight: 700; }
+}
 
 /* Machine picker in the top bar (shown only when the account has 2+ machines). */
 .machine-picker { display: inline-flex; align-items: center; gap: 6px; }

@@ -402,17 +402,56 @@ function renderKpis(d) {
 
 // ---------------------------------------------------------------- parts by mould
 // Shown exactly as UFAMeasy counts them (server: production_report in customer_report.py).
+// One row per mould with its count; clicking it lists every run (newest
+// first): when, who, its status, what it hardened and its run time.
+const ENTRY_STATE = { complete: "Completed", partial: "Partial", in_progress: "In progress" };
+const openMoulds = new Set();   // kept open across the automatic refresh
+
+function hardenedText(entry) {
+  const parts = [];
+  if (entry.faces) parts.push(plural(entry.faces, "face"));
+  if (entry.edges) parts.push(plural(entry.edges, "edge"));
+  if (entry.cavity) parts.push(entry.cavity === 1 ? "Cavity" : `${entry.cavity} cavities`);
+  return parts.join(" · ") || "—";
+}
+
 function renderParts(d) {
   const box = $("partsList"), p = d.production || { parts: 0, moulds: [] };
+  const showOperator = d.operator_visible !== false;
   clear(box);
   for (const mould of p.moulds) {
-    box.append(el("div", { class: "part-row" }, [
-      el("span", { class: "part-row-name", text: mould.mould }),
-      el("strong", { text: plural(mould.parts, "part") }),
+    const key = mould.mould.toLowerCase();
+    const open = openMoulds.has(key);
+    const head = ["Time", ...(showOperator ? ["Operator"] : []), "Status", "Hardened", "Run time"];
+    const rows = (mould.entries || []).map((entry) => el("tr", {}, [
+      el("td", { class: "nowrap", "data-label": "Time", text: entry.counted_at ? fmtDateTime(new Date(entry.counted_at)) : "—" }),
+      ...(showOperator ? [el("td", { "data-label": "Operator", text: entry.operator && entry.operator !== "—" ? entry.operator : "—" })] : []),
+      el("td", { "data-label": "Status" }, [el("span", { class: `entry-state state-${entry.state}`, text: ENTRY_STATE[entry.state] || entry.state })]),
+      el("td", { "data-label": "Hardened", text: hardenedText(entry) }),
+      el("td", { class: "nowrap", "data-label": "Run time", text: duration(entry.run_seconds) }),
     ]));
+    const runs = el("div", { class: "mould-runs" }, [
+      el("table", { class: "runs-table" }, [
+        el("thead", {}, [el("tr", {}, head.map((h) => el("th", { text: h })))]),
+        el("tbody", {}, rows),
+      ]),
+    ]);
+    runs.hidden = !open;
+    const button = el("button", { type: "button", class: "mould-row", "aria-expanded": String(open) }, [
+      el("span", { class: "mould-chevron", "aria-hidden": "true", text: "›" }),
+      el("span", { class: "part-row-name", text: mould.mould }),
+      el("strong", { class: "mould-count", text: plural(mould.parts, "part") }),
+    ]);
+    button.addEventListener("click", () => {
+      const now = runs.hidden;
+      runs.hidden = !now;
+      button.setAttribute("aria-expanded", String(now));
+      if (now) openMoulds.add(key); else openMoulds.delete(key);
+    });
+    box.append(el("div", { class: "part-mould" }, [button, runs]));
   }
   $("partsEmpty").hidden = p.moulds.length > 0;
-  setText("partsHint", "");
+  setText("partsHint", p.parts ? `${plural(p.parts, "part")} in this period` : "");
 }
 
 const STATE_LABELS = { running: "Running", paused: "Paused", idle: "Idle", off: "Off" };

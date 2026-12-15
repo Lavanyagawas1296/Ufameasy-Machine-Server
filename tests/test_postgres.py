@@ -223,5 +223,23 @@ class PostgresBackendTests(unittest.TestCase):
         self.assertEqual((row["t"], row["status"]), ("object", "started"))
 
 
+    def test_retention_purge_reads_the_machine_date_format(self):
+        from datetime import datetime, timezone
+
+        stamps = ["14/12/2026 06:16:18.839 PM", "01/12/2026 09:00:00 AM", "20/11/2026 10:00:00 AM",
+                  "2026-12-01T08:00:00Z", "13/06/2026 11:00:00 PM", "2026-01-05T10:00:00+00:00",
+                  "not a date"]
+        with self.db.transaction() as conn:
+            for i, stamp in enumerate(stamps):
+                conn.execute("INSERT INTO telemetry_events (event_id, timestamp, event_type, payload)"
+                             " VALUES (?, ?, 'PrintJobEvent', '{}')", (f"e{i}", stamp))
+        # 180 days before 2026-12-11 is 2026-06-14: only the two older rows go.
+        removed = self.db.purge_old_telemetry(180, now=datetime(2026, 12, 11, tzinfo=timezone.utc))
+        self.assertEqual(removed["telemetry_events"], 2)
+        with self.db.connection() as conn:
+            left = {r[0] for r in conn.execute("SELECT timestamp FROM telemetry_events").fetchall()}
+        self.assertEqual(left, set(stamps) - {"13/06/2026 11:00:00 PM", "2026-01-05T10:00:00+00:00"})
+
+
 if __name__ == "__main__":
     unittest.main()

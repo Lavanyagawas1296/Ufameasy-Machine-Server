@@ -421,6 +421,10 @@ def production_report(start: datetime, end: datetime, show_operator: bool) -> di
         face, edge = _text(prod.get("face")), _text(prod.get("edge"))
         label = " / ".join(part for part in (face, edge) if part)
         run["label"] = label or run["label"]
+        run["face"] = face or run.get("face", "")
+        run["edge"] = edge or run.get("edge", "")
+        run["cavity"] = run.get("cavity") or any(
+            "cavity" in _text(value).casefold() for value in (prod.get("cavity"), face, edge, prod.get("type")))
         run["file"] = run.get("file") or stats._real_file_name(current_file, payload)
         run["events"].append((event_id, str(payload.get("status") or "").lower(), payload, prod))
 
@@ -447,6 +451,9 @@ def production_report(start: datetime, end: datetime, show_operator: bool) -> di
             ]
             seconds = stats._number(last_payload.get("elapsed_seconds"))
             files.append({
+                "face": run.get("face") or None,
+                "edge": run.get("edge") or None,
+                "cavity": bool(run.get("cavity")),
                 "label": run["label"] or run["file"] or "No file name",
                 "file_name": run["file"],
                 "result": result,
@@ -466,7 +473,15 @@ def production_report(start: datetime, end: datetime, show_operator: bool) -> di
         operator = stats._job_operator(counted_payload) if show_operator else stats.UNKNOWN_OPERATOR
         mould = moulds.setdefault(mould_name.casefold(), {"mould": mould_name, "parts": 0, "entries": []})
         mould["parts"] += 1
+        # What this entry hardened, from its completed files: a file with an
+        # edge hardened that edge, one with only a face hardened that face.
+        done = [f for f in files if f["result"] == "completed"]
         mould["entries"].append({
+            "faces": len({f["face"].casefold() for f in done if f["face"] and not f["edge"] and not f["cavity"]}),
+            "edges": len({(f["face"] or "").casefold() + "/" + f["edge"].casefold()
+                          for f in done if f["edge"] and not f["cavity"]}),
+            "cavity": sum(1 for f in done if f["cavity"]),
+            "run_seconds": round(sum(f["run_seconds"] or 0 for f in files)),
             "record_id": record_id,
             "count_number": count_number if isinstance(count_number, int) else None,
             "counted_at": stats.iso_utc(counted_at),
