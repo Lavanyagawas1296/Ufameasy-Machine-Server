@@ -505,6 +505,24 @@ class MachineAdminTests(RbacTests):
         self.assertEqual(security.authenticate_device("adm_m1", fresh), "adm_m1")
         self.assertNotIn(fresh, str(db.list_audit()))
 
+    def test_repeat_uploads_skip_the_slow_check_but_stay_revocable(self):
+        from unittest.mock import patch
+        client, _, created = self._register()
+        password = created["password"]
+        self.assertEqual(security.authenticate_device("adm_m1", password), "adm_m1")
+        with patch("server.security.verify_password", side_effect=AssertionError("slow check")):
+            self.assertEqual(security.authenticate_device("adm_m1", password), "adm_m1")
+        with patch("server.security.verify_password", return_value=False):
+            self.assertIsNone(security.authenticate_device("adm_m1", password + "x"))
+            self.assertIsNone(security.authenticate_device("other_m1", password))
+        # Disabling and rotating still stop a remembered password at once.
+        client.patch("/api/admin/devices/adm_m1", json={"enabled": False})
+        self.assertIsNone(security.authenticate_device("adm_m1", password))
+        client.patch("/api/admin/devices/adm_m1", json={"enabled": True})
+        self.assertEqual(security.authenticate_device("adm_m1", password), "adm_m1")
+        client.post("/api/admin/devices/adm_m1/credentials/rotate")
+        self.assertIsNone(security.authenticate_device("adm_m1", password))
+
     def test_disable_enable_and_rename(self):
         client, _, created = self._register()
         off = client.patch("/api/admin/devices/adm_m1", json={"enabled": False})

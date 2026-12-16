@@ -86,7 +86,10 @@ def _authenticate(request: Request) -> tuple[str | None, bool]:
 @ingest_router.post("/api/ingest/events")
 async def ingest_events(body: IngestRequest, request: Request) -> dict[str, Any]:
     """Ingest a batch of telemetry events into the server database."""
-    device_id, legacy = _authenticate(request)
+    # The password check (Argon2) and its database lookups run in a worker
+    # thread: on the event loop they would stall every other request,
+    # including live video, for each upload.
+    device_id, legacy = await run_in_threadpool(_authenticate, request)
     # Rate limit per machine once we know which one it is; behind a reverse
     # proxy every machine shares one source address, so the IP alone would let
     # one busy machine starve the fleet.
