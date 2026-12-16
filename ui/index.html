@@ -375,6 +375,17 @@
       text-overflow: ellipsis;
     }
 
+    /* Long G-code names: wrap onto a second line instead of "…". */
+    #rtFile {
+      font-size: 14px;
+      line-height: 1.25;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+    }
+
     .kpi-sub {
       font-size: 12px;
       color: var(--muted);
@@ -3983,7 +3994,7 @@
     if (data.current_file && !rmcOwnsJobDisplay) {
       const fn = String(data.current_file).trim();
       if (fn && fn.toLowerCase() !== 'unknown') {
-        if (rtFile) rtFile.textContent = fn;
+        if (rtFile) { rtFile.textContent = fn; rtFile.title = fn; }
         if (topbarFile) { topbarFile.textContent = fn; topbarFile.title = fn; }
       }
     }
@@ -5575,7 +5586,7 @@
     });
 
     // Synchronize Overview KPIs & Topbar
-    if (rtFile) rtFile.textContent = fn || "—";
+    if (rtFile) { rtFile.textContent = fn || "—"; rtFile.title = fn || ""; }
     if (topbarFile) { topbarFile.textContent = fn || "—"; topbarFile.title = fn || ""; }
     if (progressBar) progressBar.style.width = `${pct}%`;
     if (progressPct) progressPct.textContent = `${pct.toFixed(1)}%`;
@@ -6877,7 +6888,7 @@
         case "file_update": {
           const fn = String(msg.file_name || "").trim();
           if (fn && fn.toLowerCase() !== "unknown") {
-            if (rtFile) rtFile.textContent = fn;
+            if (rtFile) { rtFile.textContent = fn; rtFile.title = fn; }
             if (topbarFile) { topbarFile.textContent = fn; topbarFile.title = fn; }
             logEvent("file_update", fn);
           }
