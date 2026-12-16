@@ -4772,7 +4772,13 @@
   // imperceptibly faster, never by skipping. It only jumps ahead after a long
   // stall (e.g. the tab was in the background), and over holes in the data.
   const MSE_TARGET_LAG_S = 0.8;
+  // The cushion grows when the video runs dry (the connection held data back)
+  // and shrinks again after a quiet minute, between these limits.
+  const MSE_MAX_TARGET_LAG_S = 3;
+  const MSE_TARGET_STEP_S = 0.4;
+  const MSE_TARGET_RELAX_S = 60;
   const MSE_CATCHUP_RATE = 1.04;
+  const MSE_REFILL_RATE = 0.97;
   const MSE_JUMP_LAG_S = 8;
   // A camera that sends B-frames gets wrong timing over the WebSocket: video
   // runs ahead of real time and the browser drops frames. Seen once, that
@@ -4842,6 +4848,7 @@
       state.onPlaying = () => {
         if (cameraMse !== state || started) return;
         started = true;
+        startedAt = performance.now() / 1000;
         clearTimeout(startTimer);
         resolve();
       };
@@ -4862,6 +4869,9 @@
 
       // Stay at the live edge and keep only a few seconds in memory.
       let check = null;   // first sample for the smoothness check
+      let target = MSE_TARGET_LAG_S;
+      let lastStall = performance.now() / 1000;
+      let startedAt = 0;   // ignore the start-up wait when sizing the cushion
       const keepLive = () => {
         if (!sb || sb.updating || !sb.buffered.length) return;
         const ranges = sb.buffered;
@@ -4898,15 +4908,39 @@
             return;
           }
         }
+        const wallNow = performance.now() / 1000;
+        if (target > MSE_TARGET_LAG_S && wallNow - lastStall > MSE_TARGET_RELAX_S) {
+          target = Math.max(MSE_TARGET_LAG_S, target - MSE_TARGET_STEP_S);
+          lastStall = wallNow;
+        }
         const lag = end - now;
+        const rate = cameraVideo.playbackRate;
         if (lag > MSE_JUMP_LAG_S) {
-          cameraVideo.currentTime = end - MSE_TARGET_LAG_S;
+          cameraVideo.currentTime = end - target;
           cameraVideo.playbackRate = 1;
-        } else if (lag > MSE_TARGET_LAG_S + 0.7) {
+        } else if (lag > target + 0.7) {
           cameraVideo.playbackRate = MSE_CATCHUP_RATE;
-        } else if (lag < MSE_TARGET_LAG_S) {
+        } else if (lag < target - 0.3) {
+          cameraVideo.playbackRate = MSE_REFILL_RATE;
+        } else if ((rate > 1 && lag <= target) || (rate < 1 && lag >= target)) {
           cameraVideo.playbackRate = 1;
         }
+      };
+
+      // Ran dry at the live edge: the connection held data back. Keep a
+      // bigger cushion from now on so the next hold-up does not freeze it.
+      const onWaiting = () => {
+        const wallNow = performance.now() / 1000;
+        // One step per hold-up (a single hold-up can fire "waiting" twice),
+        // and not during the first seconds while the first data arrives.
+        if (started && wallNow - startedAt > 2 && wallNow - lastStall > 1.5 && sb && sb.buffered.length) {
+          const lag = sb.buffered.end(sb.buffered.length - 1) - cameraVideo.currentTime;
+          if (lag < 0.15) {
+            target = Math.min(MSE_MAX_TARGET_LAG_S, target + MSE_TARGET_STEP_S);
+            lastStall = performance.now() / 1000;
+          }
+        }
+        keepLive();
       };
 
       const onOpen = () => {
@@ -4943,8 +4977,8 @@
         ws.onclose = () => fail("closed");
         state.timer = setInterval(keepLive, 500);
         // Stopped at a hole in the data: check at once rather than on the timer.
-        cameraVideo.addEventListener("waiting", keepLive);
-        state.onWaiting = keepLive;
+        cameraVideo.addEventListener("waiting", onWaiting);
+        state.onWaiting = onWaiting;
       };
 
       ms.addEventListener("sourceopen", onOpen, { once: true });
