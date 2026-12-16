@@ -3898,6 +3898,7 @@
   // position (Preferences > Motion Control: axis order + axes fitted), e.g.
   // X Y Z A C (DED) or X Y Z A (PGP). Older UFAMeasy builds send none.
   const DEFAULT_AXES = ["X", "Y", "Z", "B", "C"];
+  const POSE_SLOTS = ["x", "y", "z", "a", "b", "c", "d", "e"];
   let machineAxes = DEFAULT_AXES;
   let axisValueEls = {};
 
@@ -3938,11 +3939,14 @@
       Object.values(axisValueEls).forEach(el => { el.textContent = "—"; });
       return;
     }
-    // Arrays are indexed by controller channel; objects by axis letter.
+    // Both formats are in controller-channel order: the position topic sends
+    // lists, and UFAMeasy's Pose dicts name channels 0-7 x y z a b c d e by
+    // slot, NOT by axis (in order X Y Z A C B, channel 4 "b" is really C).
+    // So read dicts by slot too; machineAxes gives the real letters.
+    const channels = Array.isArray(valObj) ? valObj
+      : (typeof valObj === "object" ? POSE_SLOTS.map(k => valObj[k] ?? valObj[k.toUpperCase()]) : []);
     const parts = machineAxes.map((letter, i) => {
-      let v = 0;
-      if (Array.isArray(valObj)) v = valObj[i] ?? 0;
-      else if (typeof valObj === "object") v = valObj[letter] ?? valObj[letter.toLowerCase()] ?? 0;
+      const v = channels[i] ?? 0;
       if (axisValueEls[letter]) axisValueEls[letter].textContent = formatSignedAxis(v, letter);
       return `${letter}: ${v}`;
     });
