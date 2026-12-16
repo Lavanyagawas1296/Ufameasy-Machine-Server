@@ -4767,8 +4767,18 @@
   const CAMERA_POLL_MS = 4000;
   const WEBRTC_CONNECT_MS = 8000;
   const MSE_START_MS = 8000;
-  // Behind live by more than this: jump to the newest picture.
-  const MSE_MAX_LAG_S = 1.5;
+  // Smooth first: every frame is shown. Video arrives in uneven bursts, so the
+  // player keeps a small cushion (MSE_TARGET_LAG_S) and catches up by playing
+  // imperceptibly faster, never by skipping. It only jumps ahead after a long
+  // stall (e.g. the tab was in the background), and over holes in the data.
+  const MSE_TARGET_LAG_S = 0.8;
+  const MSE_CATCHUP_RATE = 1.04;
+  const MSE_JUMP_LAG_S = 8;
+  // A camera that sends B-frames gets wrong timing over the WebSocket: video
+  // runs ahead of real time and the browser drops frames. Seen once, that
+  // machine plays through HLS (smooth, a few seconds behind) until reload.
+  const MSE_CHECK_AFTER_S = 4;
+  const cameraMseUnsuitable = new Set();
   let cameraPollTimer = null;
   let cameraPlayerUrl = "";   // set while a player is open (or opening)
   let cameraKind = "";        // "WebRTC" or "HLS"
@@ -4798,6 +4808,7 @@
     clearInterval(mse.timer);
     clearTimeout(mse.startTimer);
     cameraVideo.removeEventListener("playing", mse.onPlaying);
+    if (mse.onWaiting) cameraVideo.removeEventListener("waiting", mse.onWaiting);
     if (mse.ws) {
       mse.ws.onclose = mse.ws.onmessage = mse.ws.onerror = null;
       try { mse.ws.close(); } catch (_) {}
@@ -4850,18 +4861,52 @@
       };
 
       // Stay at the live edge and keep only a few seconds in memory.
+      let check = null;   // first sample for the smoothness check
       const keepLive = () => {
         if (!sb || sb.updating || !sb.buffered.length) return;
-        const start = sb.buffered.start(0);
-        const end = sb.buffered.end(sb.buffered.length - 1);
-        if (end - start > 10 && cameraVideo.currentTime - start > 6) {
-          sb.remove(start, cameraVideo.currentTime - 4);
+        const ranges = sb.buffered;
+        const start = ranges.start(0);
+        const end = ranges.end(ranges.length - 1);
+        const now = cameraVideo.currentTime;
+        if (started && cameraVideo.getVideoPlaybackQuality) {
+          const q = cameraVideo.getVideoPlaybackQuality();
+          const wall = performance.now() / 1000;
+          if (!check) check = { wall, end, total: q.totalVideoFrames, dropped: q.droppedVideoFrames };
+          else if (check !== true && wall - check.wall >= MSE_CHECK_AFTER_S) {
+            const speed = (end - check.end) / (wall - check.wall);
+            const frames = q.totalVideoFrames - check.total;
+            const dropped = (q.droppedVideoFrames - check.dropped) / Math.max(frames, 1);
+            if (speed > 1.2 || dropped > 0.15) {
+              cameraMseUnsuitable.add(deviceId);
+              fail("not smooth");
+              return;
+            }
+            check = true;
+          }
+        }
+        if (end - start > 20 && now - start > 10) {
+          sb.remove(start, now - 5);
           return;
         }
         if (cameraVideo.paused) { cameraVideo.play().catch(() => {}); }
-        const lag = end - cameraVideo.currentTime;
-        if (lag > MSE_MAX_LAG_S) cameraVideo.currentTime = end - 0.2;
-        else cameraVideo.playbackRate = lag > 0.5 ? 1.1 : 1;
+        // A hole in the data (the camera skipped frames): continue after it.
+        for (let i = 0; i < ranges.length; i++) {
+          if (now < ranges.start(i)) { cameraVideo.currentTime = ranges.start(i); return; }
+          if (now < ranges.end(i) - 0.05) break;
+          if (i < ranges.length - 1 && now >= ranges.end(i) - 0.05) {
+            cameraVideo.currentTime = ranges.start(i + 1);
+            return;
+          }
+        }
+        const lag = end - now;
+        if (lag > MSE_JUMP_LAG_S) {
+          cameraVideo.currentTime = end - MSE_TARGET_LAG_S;
+          cameraVideo.playbackRate = 1;
+        } else if (lag > MSE_TARGET_LAG_S + 0.7) {
+          cameraVideo.playbackRate = MSE_CATCHUP_RATE;
+        } else if (lag < MSE_TARGET_LAG_S) {
+          cameraVideo.playbackRate = 1;
+        }
       };
 
       const onOpen = () => {
@@ -4896,7 +4941,10 @@
         };
         ws.onerror = () => fail("socket");
         ws.onclose = () => fail("closed");
-        state.timer = setInterval(keepLive, 1000);
+        state.timer = setInterval(keepLive, 500);
+        // Stopped at a hole in the data: check at once rather than on the timer.
+        cameraVideo.addEventListener("waiting", keepLive);
+        state.onWaiting = keepLive;
       };
 
       ms.addEventListener("sourceopen", onOpen, { once: true });
@@ -5004,7 +5052,8 @@
         if (activeCameraDevice !== deviceId || !cameraPlayerUrl) return;
       }
     }
-    if (stream.mse_url && (window.ManagedMediaSource || window.MediaSource) && window.WebSocket) {
+    if (stream.mse_url && !cameraMseUnsuitable.has(deviceId)
+        && (window.ManagedMediaSource || window.MediaSource) && window.WebSocket) {
       cameraKind = "WebSocket";
       try {
         await openMse(stream.mse_url, deviceId);
