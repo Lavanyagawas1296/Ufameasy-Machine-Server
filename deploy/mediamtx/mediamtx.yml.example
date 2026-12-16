@@ -6,12 +6,17 @@ logLevel: info
 #   rtsp://<publisher user>:<pass>@<VPS Tailscale IP>:8554/machines/<device_id>/main
 rtspAddress: :8554
 
-# WebRTC for staff browsers on Tailscale.
+# WebRTC for every viewer. The server relays the browser's offer
+# (/api/media/devices/<id>/whep); the video goes straight to the browser on
+# 8189 (UDP, or TCP where UDP is blocked). docker-compose.yml sets
+# webrtcAdditionalHosts (public + Tailscale IP) and webrtcLocalTCPAddress,
+# overriding the values here.
 webrtcAddress: :8889
 webrtcLocalUDPAddress: :8189
 webrtcAdditionalHosts: [REPLACE_WITH_VPS_TAILSCALE_IP]
 
-# HLS for https viewers, relayed by the server (/api/media/devices/<id>/hls/...).
+# HLS: fallback when a viewer's network blocks WebRTC video, relayed by the
+# server (/api/media/devices/<id>/hls/...).
 hlsAddress: :8888
 # Low-latency HLS. A segment cannot be shorter than the publisher's keyframe
 # interval (UFAMeasy now sends one keyframe a second), and players stay ~3

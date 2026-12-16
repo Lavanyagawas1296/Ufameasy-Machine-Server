@@ -234,12 +234,117 @@ class CameraPlaybackTests(IsolationCase):
             acme = self.client("acme_view")
             own = acme.get("/api/media/devices/acme_1/playback")
             self.assertEqual(own.status_code, 200)
+            # The test client is not on Tailscale: no WebRTC, and no go2rtc here.
             self.assertEqual(own.json()["transport"], "hls")
-            self.assertEqual(own.json()["webrtc_url"], "/api/media/devices/acme_1/hls/")
+            self.assertIsNone(own.json()["whep_url"])
+            self.assertEqual(own.json()["hls_player_url"], "/api/media/devices/acme_1/hls/")
             self.assertEqual(acme.get("/api/media/devices/pgp_1/playback").status_code, 404)
             self.assertEqual(acme.get("/api/media/devices/pgp_1/hls/index.m3u8").status_code, 404)
-            staff = self.client("boss").get("/api/media/devices/pgp_1/playback").json()
-            self.assertIn(":8889/machines/pgp_1/main", staff["webrtc_url"])
+            # Staff go through the same login-checked relay, never MediaMTX's own page.
+            with patch("server.routes.webrtc_reachable", return_value=True):
+                staff = self.client("boss").get("/api/media/devices/pgp_1/playback").json()
+            self.assertEqual(staff["whep_url"], "/api/media/devices/pgp_1/whep")
+            self.assertNotIn(":8889", json.dumps(staff))
+
+    def test_webrtc_offer_is_relayed_only_for_the_viewers_own_machine(self):
+        session = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        sdp = {"Content-Type": "application/sdp"}
+        with patch("server.routes.whep_offer", return_value=(201, "v=0 answer", session)) as offer,              patch("server.routes.whep_close") as close:
+            acme = self.client("acme_view")
+            self.assertEqual(acme.post("/api/media/devices/pgp_1/whep", content="v=0", headers=sdp).status_code, 404)
+            offer.assert_not_called()
+            self.assertEqual(acme.post("/api/media/devices/acme_1/whep", content="v=0").status_code, 415)
+            ok = acme.post("/api/media/devices/acme_1/whep", content="v=0 offer", headers=sdp)
+            self.assertEqual(ok.status_code, 201)
+            self.assertEqual(ok.text, "v=0 answer")
+            self.assertEqual(ok.headers["location"], f"/api/media/devices/acme_1/whep/{session}")
+            self.assertEqual(offer.call_args.args[0].path, "machines/acme_1/main")
+            self.assertEqual(acme.delete(f"/api/media/devices/pgp_1/whep/{session}").status_code, 404)
+            self.assertEqual(acme.delete("/api/media/devices/acme_1/whep/not-a-session").status_code, 404)
+            close.assert_not_called()
+            self.assertEqual(acme.delete(f"/api/media/devices/acme_1/whep/{session}").status_code, 204)
+            close.assert_called_once()
+        with patch("server.routes.whep_offer", return_value=(404, "", None)):
+            missing = self.client("acme_view").post("/api/media/devices/acme_1/whep", content="v=0", headers=sdp)
+            self.assertEqual(missing.status_code, 404)
+
+
+    def test_only_tailscale_and_local_viewers_are_offered_webrtc(self):
+        from server.media_gateway import webrtc_reachable
+        for ip in ("100.101.102.103", "fd7a:115c:a1e0::1", "192.168.1.5", "127.0.0.1"):
+            self.assertTrue(webrtc_reachable(ip), ip)
+        for ip in ("203.0.113.9", "8.8.8.8", "", "unknown", None):
+            self.assertFalse(webrtc_reachable(ip), ip)
+
+
+class _FakeGo2rtc:
+    """Stands in for go2rtc: answers the codec request, then sends video."""
+
+    def __init__(self):
+        self.received = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def send(self, text):
+        self.received.append(text)
+
+    def __aiter__(self):
+        return self._messages()
+
+    async def _messages(self):
+        import asyncio
+        while not self.received:
+            await asyncio.sleep(0.01)
+        yield '{"type":"mse","value":"video/mp4; codecs=\\"avc1.42001E\\""}'
+        yield b"ftyp-init"
+        yield b"moof-frame"
+
+
+class CameraWebSocketTests(IsolationCase):
+    URL = "/api/media/devices/{}/mse"
+
+    def _watch(self, user, device, fake):
+        from starlette.websockets import WebSocketDisconnect
+        with patch("server.media_gateway.GO2RTC_URL", "http://go2rtc:1984"),              patch("server.media_gateway.open_mse_upstream", return_value=fake) as upstream:
+            try:
+                with self.client(user).websocket_connect(self.URL.format(device), headers=ORIGIN) as ws:
+                    ws.send_text('{"type":"mse","value":"avc1.640029"}')
+                    return [ws.receive_text(), ws.receive_bytes(), ws.receive_bytes()], upstream
+            except WebSocketDisconnect:
+                return None, upstream
+
+    def test_a_viewer_gets_video_for_its_own_machine(self):
+        fake = _FakeGo2rtc()
+        messages, upstream = self._watch("acme_view", "acme_1", fake)
+        self.assertEqual(messages[1:], [b"ftyp-init", b"moof-frame"])
+        self.assertIn("avc1.42001E", messages[0])
+        self.assertEqual(fake.received, ['{"type":"mse","value":"avc1.640029"}'])
+        # The source is built by the server, never taken from the viewer.
+        self.assertIn("src=rtsp%3A%2F%2F", upstream.call_args.args[0])
+        self.assertIn("machines%2Facme_1%2Fmain", upstream.call_args.args[0])
+
+    def test_no_video_for_another_companys_machine_or_without_login(self):
+        messages, upstream = self._watch("acme_view", "pgp_1", _FakeGo2rtc())
+        self.assertIsNone(messages)
+        upstream.assert_not_called()
+        from starlette.websockets import WebSocketDisconnect
+        with patch("server.media_gateway.GO2RTC_URL", "http://go2rtc:1984"),              patch("server.media_gateway.open_mse_upstream") as upstream:
+            with self.assertRaises(WebSocketDisconnect):
+                with TestClient(self.main.app).websocket_connect(self.URL.format("pgp_1"), headers=ORIGIN) as ws:
+                    ws.receive_text()
+            upstream.assert_not_called()
+
+    def test_playback_offers_the_websocket_only_when_configured(self):
+        with patch("server.routes.media_health", return_value={"online": True}):
+            viewer = self.client("acme_view")
+            self.assertIsNone(viewer.get("/api/media/devices/acme_1/playback").json()["mse_url"])
+            with patch("server.media_gateway.GO2RTC_URL", "http://go2rtc:1984"):
+                body = viewer.get("/api/media/devices/acme_1/playback").json()
+            self.assertEqual(body["mse_url"], "/api/media/devices/acme_1/mse")
 
 
 if __name__ == "__main__":

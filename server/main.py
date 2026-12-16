@@ -731,6 +731,73 @@ async def websocket_endpoint(websocket: WebSocket):
     finally:
         await manager.disconnect(websocket)
 
+# Live camera as fMP4 over a WebSocket (MSE), relayed to go2rtc. Same login,
+# permission and per-machine access as the rest of the machine dashboard; the
+# login is checked again every minute so a disabled account stops watching.
+MSE_RECHECK_SECONDS = 60
+
+
+def _mse_viewer_allowed(token: str | None, device_id: str) -> bool:
+    user = security.authenticate_token(token)
+    return bool(user and user.has(security.VIEW_MACHINE_DASHBOARD) and user.can_access_device(device_id)
+                and server_db.device_exists(device_id))
+
+
+@app.websocket("/api/media/devices/{device_id}/mse")
+async def media_mse(websocket: WebSocket, device_id: str):
+    from server import media_gateway
+
+    token = websocket.cookies.get(AUTH_COOKIE_NAME)
+    try:
+        upstream_url = media_gateway.mse_upstream_url(device_id)
+    except (LookupError, ValueError):
+        upstream_url = None
+    if (upstream_url is None or not _websocket_origin_allowed(websocket)
+            or not await asyncio.to_thread(_mse_viewer_allowed, token, device_id)):
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    try:
+        async with media_gateway.open_mse_upstream(upstream_url) as upstream:
+            async def to_viewer():
+                async for message in upstream:
+                    if isinstance(message, bytes):
+                        await websocket.send_bytes(message)
+                    else:
+                        await websocket.send_text(message)
+
+            async def to_camera():
+                # Only the player's small JSON requests ({"type": "mse", ...}).
+                while True:
+                    message = await websocket.receive()
+                    if message["type"] == "websocket.disconnect":
+                        return
+                    text = message.get("text")
+                    if text is None or len(text) > media_gateway.MAX_MSE_CONTROL_BYTES:
+                        return
+                    await upstream.send(text)
+
+            async def still_allowed():
+                while True:
+                    await asyncio.sleep(MSE_RECHECK_SECONDS)
+                    if not await asyncio.to_thread(_mse_viewer_allowed, token, device_id):
+                        return
+
+            tasks = [asyncio.create_task(job()) for job in (to_viewer, to_camera, still_allowed)]
+            try:
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+    except Exception:
+        logging.getLogger(__name__).debug("MSE relay for %s ended", device_id, exc_info=True)
+    try:
+        await websocket.close()
+    except Exception:
+        pass
+
+
 app.include_router(router)
 app.include_router(customer_router)
 from server.admin_routes import router as admin_router

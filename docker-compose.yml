@@ -7,8 +7,8 @@
 # Exposure (nothing is published on the public interface):
 #   nginx       8080 on the VPS Tailscale IP + 127.0.0.1 (public traffic, if enabled, via cloudflared)
 #   mosquitto   1883 on the VPS Tailscale IP (machine PCs)
-#   mediamtx    8554 (machines publish), 8889 + 8189/udp (WebRTC) on the VPS Tailscale IP
-#   server, postgres, MediaMTX HLS/API: Docker network only
+#   mediamtx    8554 (machines publish), 8889, 8189 udp+tcp (WebRTC video) on the VPS Tailscale IP
+#   server, postgres, go2rtc, MediaMTX HLS/API: Docker network only
 
 name: ufameasy
 
@@ -39,6 +39,8 @@ services:
       MQTT_HOST: mosquitto
       MQTT_PORT: "1883"
       MEDIAMTX_HOST: mediamtx
+      # Live video over WebSocket for viewers outside Tailscale (go2rtc below).
+      GO2RTC_URL: http://go2rtc:1984
       UFAM_DATA_DIR: /data
       # Only nginx can reach this container, so its X-Forwarded-* headers are trusted.
       TRUST_PROXY_HEADERS: "1"
@@ -115,10 +117,29 @@ services:
     restart: unless-stopped
     volumes:
       - ./deploy/mediamtx/mediamtx.yml:/mediamtx.yml:ro
+    environment:
+      # Browsers on Tailscale fetch WebRTC video from this address. Overrides
+      # mediamtx.yml, so that file needs no edits.
+      MTX_WEBRTCADDITIONALHOSTS: "${TAILSCALE_IP}"
+      # Video over TCP 8189 too, for networks that block UDP.
+      MTX_WEBRTCLOCALTCPADDRESS: ":8189"
     ports:
       - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:8554:8554"
       - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:8889:8889"
+      # WebRTC video (no login or control here: the server hands out sessions).
+      # Tailscale only; internet viewers get HLS through the server.
       - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:8189:8189/udp"
+      - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:8189:8189/tcp"
+
+  # Live video over WebSocket (fMP4/MSE) for viewers outside Tailscale, e.g.
+  # through Cloudflare: under a second behind live with no port opened. Only
+  # the server talks to it (Docker network, nothing published); it reads the
+  # cameras from mediamtx.
+  go2rtc:
+    image: alexxit/go2rtc:1.10.0
+    restart: unless-stopped
+    volumes:
+      - ./deploy/go2rtc/go2rtc.yaml:/config/go2rtc.yaml:ro
 
   # Optional public access (phase 2). Off by default: the stack then runs on
   # Tailscale only. Enable with COMPOSE_PROFILES=cloudflare in .env.

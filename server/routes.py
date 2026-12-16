@@ -37,6 +37,14 @@ from server.media_gateway import (
     playback_for_host,
     stream_for,
     valid_hls_file,
+    valid_whep_session,
+    MAX_SDP_BYTES,
+    whep_close,
+    whep_offer,
+    whep_proxy_url,
+    mse_enabled,
+    mse_proxy_url,
+    webrtc_reachable,
 )
 from server import db
 from server.auth import (
@@ -792,34 +800,85 @@ def get_device_sessions(device_id: str):
 
 @router.get("/api/media/devices/{device_id}/playback", dependencies=[Depends(_machine_dashboard), Depends(_device_access)])
 def get_media_playback(device_id: str, request: Request):
-    """Return the MediaMTX playback endpoint for the selected machine (WebRTC, or HLS over https)."""
+    """Where the dashboard plays the selected machine's camera, fastest first.
+
+    - WebRTC (under 1 s) for viewers on Tailscale or the local network, which
+      can reach the video port; signalling goes through this server's login.
+    - Video over WebSocket (under 1 s) for everyone else, e.g. through
+      Cloudflare: no port is opened and the VPS address stays hidden.
+    - The relayed HLS player (2-3 s) when neither works.
+    """
     try:
         stream = playback_for_host(stream_for(device_id), request.url.hostname)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if _is_https_request(request) or not current_user(request).is_internal:
-        # WebRTC/UDP and :8889 are unreachable from the public https origin, and
-        # :8889 has no login of its own, so customers are never sent there.
-        # Serve MediaMTX's HLS player same-origin instead. "webrtc_url" stays the
-        # iframe player URL the dashboard already loads.
-        player_url = hls_proxy_url(device_id)
-        return {
-            "provider": "webrtc",
-            "transport": "hls",
-            "enabled": True,
-            "webrtc_url": player_url,
-            "hls_url": f"{player_url}index.m3u8",
-            "health": media_health(stream),
-        }
+    player_url = hls_proxy_url(device_id)
+    webrtc = webrtc_reachable(request.client.host if request.client else None)
+    mse = mse_enabled()
     return {
         "provider": "webrtc",
+        "transport": "webrtc" if webrtc else "mse" if mse else "hls",
         "enabled": True,
-        "webrtc_url": stream.webrtc_url,
-        "hls_url": stream.hls_url,
+        "whep_url": whep_proxy_url(device_id) if webrtc else None,
+        "mse_url": mse_proxy_url(device_id) if mse else None,
+        "hls_player_url": player_url,
+        # Older dashboards load this page in an iframe: the relayed HLS player,
+        # never MediaMTX's own :8889 page, which has no login.
+        "webrtc_url": player_url,
+        "hls_url": f"{player_url}index.m3u8",
         "health": media_health(stream),
     }
+
+
+def _whep_stream(device_id: str):
+    if not _is_known_media_device(device_id):
+        raise HTTPException(status_code=404, detail="Unknown device")
+    try:
+        return stream_for(device_id)
+    except (LookupError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="Unknown device") from exc
+
+
+@router.post("/api/media/devices/{device_id}/whep", dependencies=[Depends(_machine_dashboard), Depends(_device_access)])
+async def proxy_media_whep_offer(device_id: str, request: Request):
+    """Relay the browser's WebRTC offer to MediaMTX and return its answer."""
+    if not request.headers.get("content-type", "").lower().startswith("application/sdp"):
+        raise HTTPException(status_code=415, detail="Expected application/sdp")
+    offer = await request.body()
+    if not offer or len(offer) > MAX_SDP_BYTES:
+        raise HTTPException(status_code=413, detail="Invalid offer")
+    loop = asyncio.get_running_loop()
+    stream = await loop.run_in_executor(None, _whep_stream, device_id)
+    try:
+        status, answer, session = await loop.run_in_executor(None, whep_offer, stream, offer)
+    except Exception:
+        raise HTTPException(status_code=502, detail="Media gateway unavailable") from None
+    if status == 404:
+        raise HTTPException(status_code=404, detail="The camera is not sending video")
+    if status != 201 or not session:
+        raise HTTPException(status_code=502, detail="The video service refused the connection")
+    return Response(
+        content=answer,
+        status_code=201,
+        media_type="application/sdp",
+        headers={"Location": f"{whep_proxy_url(device_id)}/{session}", "Cache-Control": "no-store"},
+    )
+
+
+@router.delete("/api/media/devices/{device_id}/whep/{session_id}", dependencies=[Depends(_machine_dashboard), Depends(_device_access)])
+async def proxy_media_whep_close(device_id: str, session_id: str):
+    """End a WebRTC viewing session (the browser calls this when the player closes)."""
+    if not valid_whep_session(session_id):
+        raise HTTPException(status_code=404, detail="Unknown session")
+    loop = asyncio.get_running_loop()
+    stream = await loop.run_in_executor(None, _whep_stream, device_id)
+    try:
+        await loop.run_in_executor(None, whep_close, stream, session_id)
+    except Exception:
+        pass  # MediaMTX also drops a session by itself once the browser goes quiet.
+    return Response(status_code=204)
 
 def _is_https_request(request: Request) -> bool:
     forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()

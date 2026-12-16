@@ -1,0 +1,18 @@
+# go2rtc: turns each camera stream from MediaMTX into fMP4 video over a
+# WebSocket (MSE), which passes through Cloudflare like the dashboard does.
+# Reached only by the UFAMeasy server over the Docker network (no published
+# ports); the server checks the viewer's login and machine access first and
+# only ever asks for rtsp://mediamtx:8554/machines/<device_id>/main.
+api:
+  listen: ":1984"
+# Everything else go2rtc can do is switched off.
+rtsp:
+  listen: ""
+webrtc:
+  listen: ""
+rtmp:
+  listen: ""
+srtp:
+  listen: ""
+log:
+  level: info
