@@ -347,5 +347,81 @@ class CameraWebSocketTests(IsolationCase):
             self.assertEqual(body["mse_url"], "/api/media/devices/acme_1/mse")
 
 
+CLOUDFLARE_ANSWER = {"iceServers": [
+    {"urls": ["stun:stun.cloudflare.com:3478"]},
+    {"urls": ["turn:turn.cloudflare.com:3478?transport=udp", "turns:turn.cloudflare.com:443?transport=tcp",
+              "turn:evil.example.com:3478?transport=udp"],
+     "username": "user-1", "credential": "cred-1"},
+]}
+
+
+class _CloudflareResponse:
+    status_code = 201
+
+    def __init__(self, payload=CLOUDFLARE_ANSWER):
+        self.payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self.payload
+
+
+class CloudflareTurnTests(IsolationCase):
+    def setUp(self):
+        super().setUp()
+        from server import media_gateway
+        self.gateway = media_gateway
+        media_gateway._turn_cache.clear()
+        self.addCleanup(media_gateway._turn_cache.clear)
+        keys = patch.multiple(media_gateway, TURN_KEY_ID="key-id", TURN_KEY_SECRET="key-secret")
+        keys.start()
+        self.addCleanup(keys.stop)
+
+    def test_only_cloudflare_addresses_are_passed_on(self):
+        servers = self.gateway._clean_ice_servers(CLOUDFLARE_ANSWER)
+        urls = [u for s in servers for u in s["urls"]]
+        self.assertNotIn("turn:evil.example.com:3478?transport=udp", urls)
+        self.assertEqual(servers[1]["username"], "user-1")
+        entries = self.gateway.mediamtx_ice_entries(servers)
+        self.assertEqual([e["url"] for e in entries],
+                         ["turn:turn.cloudflare.com:3478?transport=udp", "turns:turn.cloudflare.com:443?transport=tcp"])
+        self.assertTrue(all(e["clientOnly"] is False and e["password"] == "cred-1" for e in entries))
+
+    def test_internet_viewers_get_webrtc_through_the_relay(self):
+        with patch("requests.post", return_value=_CloudflareResponse()) as post,              patch("server.routes.media_health", return_value={"online": True}):
+            viewer = self.client("acme_view")   # the test client is not on Tailscale
+            for _ in range(3):
+                body = viewer.get("/api/media/devices/acme_1/playback").json()
+            self.assertEqual(body["transport"], "webrtc")
+            self.assertEqual(body["whep_url"], "/api/media/devices/acme_1/whep")
+            self.assertEqual(body["ice_servers"][1]["credential"], "cred-1")
+            # One Cloudflare request serves every viewer for an hour.
+            self.assertEqual(post.call_count, 1)
+            self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer key-secret")
+            self.assertIn("/turn/keys/key-id/", post.call_args.args[0])
+            # Tailscale viewers connect directly and get no relay credentials.
+            with patch("server.routes.webrtc_reachable", return_value=True):
+                direct = viewer.get("/api/media/devices/acme_1/playback").json()
+            self.assertIsNone(direct["ice_servers"])
+            self.assertEqual(direct["transport"], "webrtc")
+
+    def test_an_open_video_port_gives_everyone_direct_webrtc(self):
+        with patch.dict(os.environ, {"PUBLIC_IP": "203.0.113.7"}),              patch("requests.post") as post,              patch("server.routes.media_health", return_value={"online": True}):
+            body = self.client("acme_view").get("/api/media/devices/acme_1/playback").json()
+        self.assertEqual(body["transport"], "webrtc")
+        self.assertEqual(body["whep_url"], "/api/media/devices/acme_1/whep")
+        self.assertIsNone(body["ice_servers"])   # direct: no relay, no Cloudflare cost
+        post.assert_not_called()
+
+    def test_without_cloudflare_the_viewer_gets_the_other_methods(self):
+        with patch("requests.post", side_effect=OSError("cloudflare down")),              patch("server.routes.media_health", return_value={"online": True}):
+            body = self.client("acme_view").get("/api/media/devices/acme_1/playback").json()
+        self.assertIsNone(body["whep_url"])
+        self.assertIsNone(body["ice_servers"])
+        self.assertEqual(body["transport"], "hls")
+
+
 if __name__ == "__main__":
     unittest.main()

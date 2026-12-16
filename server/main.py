@@ -101,10 +101,11 @@ async def lifespan(app: FastAPI):
     telemetry_task = asyncio.create_task(_customer_telemetry_notifications())
     housekeeping_task = asyncio.create_task(_housekeeping())
     company_devices_task = asyncio.create_task(_refresh_company_devices())
+    turn_task = asyncio.create_task(_keep_mediamtx_turn())
     try:
         yield
     finally:
-        for task in (telemetry_task, housekeeping_task, company_devices_task):
+        for task in (telemetry_task, housekeeping_task, company_devices_task, turn_task):
             task.cancel()
             try:
                 await task
@@ -113,6 +114,30 @@ async def lifespan(app: FastAPI):
 
 
 HOUSEKEEPING_INTERVAL_S = 3600
+TURN_SYNC_INTERVAL_S = 60
+
+
+async def _keep_mediamtx_turn() -> None:
+    """Keep MediaMTX relaying through Cloudflare TURN (when a key is set).
+
+    MediaMTX forgets runtime settings on restart, so this checks every minute.
+    """
+    from server import media_gateway
+
+    if not media_gateway.turn_enabled():
+        return
+    print("[media] WebRTC for every viewer through Cloudflare TURN", flush=True)
+    last = None
+    while True:
+        try:
+            result = await asyncio.to_thread(media_gateway.sync_mediamtx_turn)
+        except Exception as exc:
+            result = f"failed: {exc}"
+        if result != last or result not in {"unchanged", "updated"}:
+            print(f"[media] MediaMTX TURN relay: {result}", flush=True)
+        last = result
+        await asyncio.sleep(TURN_SYNC_INTERVAL_S)
+
 TELEMETRY_PURGE_INTERVAL_S = 24 * 3600
 
 

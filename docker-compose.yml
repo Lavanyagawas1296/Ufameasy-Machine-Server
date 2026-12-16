@@ -4,7 +4,8 @@
 #   docker compose restart server       # restart one service; the others keep running
 #   docker compose logs -f server
 #
-# Exposure (nothing is published on the public interface):
+# Exposure (nothing is published on the public interface, unless
+# WEBRTC_BIND_IP=0.0.0.0 opens the WebRTC video port 8189 to internet viewers):
 #   nginx       8080 on the VPS Tailscale IP + 127.0.0.1 (public traffic, if enabled, via cloudflared)
 #   mosquitto   1883 on the VPS Tailscale IP (machine PCs)
 #   mediamtx    8554 (machines publish), 8889, 8189 udp+tcp (WebRTC video) on the VPS Tailscale IP
@@ -118,18 +119,20 @@ services:
     volumes:
       - ./deploy/mediamtx/mediamtx.yml:/mediamtx.yml:ro
     environment:
-      # Browsers on Tailscale fetch WebRTC video from this address. Overrides
+      # Addresses browsers fetch WebRTC video from: the public IP (PUBLIC_IP in
+      # .env, for viewers on the internet) and the Tailscale IP. Overrides
       # mediamtx.yml, so that file needs no edits.
-      MTX_WEBRTCADDITIONALHOSTS: "${TAILSCALE_IP}"
+      MTX_WEBRTCADDITIONALHOSTS: "${PUBLIC_IP:-${TAILSCALE_IP}},${TAILSCALE_IP}"
       # Video over TCP 8189 too, for networks that block UDP.
       MTX_WEBRTCLOCALTCPADDRESS: ":8189"
     ports:
       - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:8554:8554"
       - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:8889:8889"
       # WebRTC video (no login or control here: the server hands out sessions).
-      # Tailscale only; internet viewers get HLS through the server.
-      - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:8189:8189/udp"
-      - "${TAILSCALE_IP:?set TAILSCALE_IP (VPS Tailscale IP) in .env}:8189:8189/tcp"
+      # Tailscale only by default; WEBRTC_BIND_IP=0.0.0.0 in .env (with
+      # PUBLIC_IP) opens it to internet viewers too.
+      - "${WEBRTC_BIND_IP:-${TAILSCALE_IP}}:8189:8189/udp"
+      - "${WEBRTC_BIND_IP:-${TAILSCALE_IP}}:8189:8189/tcp"
 
   # Live video over WebSocket (fMP4/MSE) for viewers outside Tailscale, e.g.
   # through Cloudflare: under a second behind live with no port opened. Only

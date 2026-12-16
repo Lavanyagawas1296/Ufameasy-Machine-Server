@@ -44,6 +44,9 @@ from server.media_gateway import (
     whep_proxy_url,
     mse_enabled,
     mse_proxy_url,
+    public_webrtc_enabled,
+    turn_enabled,
+    viewer_ice_servers,
     webrtc_reachable,
 )
 from server import db
@@ -804,6 +807,8 @@ def get_media_playback(device_id: str, request: Request):
 
     - WebRTC (under 1 s) for viewers on Tailscale or the local network, which
       can reach the video port; signalling goes through this server's login.
+      With a Cloudflare TURN key, for everyone else too, relayed by Cloudflare
+      ("ice_servers" carries the short-lived relay credentials).
     - Video over WebSocket (under 1 s) for everyone else, e.g. through
       Cloudflare: no port is opened and the VPS address stays hidden.
     - The relayed HLS player (2-3 s) when neither works.
@@ -815,13 +820,16 @@ def get_media_playback(device_id: str, request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     player_url = hls_proxy_url(device_id)
-    webrtc = webrtc_reachable(request.client.host if request.client else None)
+    direct = public_webrtc_enabled() or webrtc_reachable(request.client.host if request.client else None)
+    ice_servers = None if direct or not turn_enabled() else viewer_ice_servers()
+    webrtc = direct or bool(ice_servers)
     mse = mse_enabled()
     return {
         "provider": "webrtc",
         "transport": "webrtc" if webrtc else "mse" if mse else "hls",
         "enabled": True,
         "whep_url": whep_proxy_url(device_id) if webrtc else None,
+        "ice_servers": ice_servers,
         "mse_url": mse_proxy_url(device_id) if mse else None,
         "hls_player_url": player_url,
         # Older dashboards load this page in an iframe: the relayed HLS player,

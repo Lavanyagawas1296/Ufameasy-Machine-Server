@@ -4765,7 +4765,9 @@
   // is asked every few seconds whether the machine is really sending video, so
   // "LIVE" is never a guess and the player comes back by itself after a break.
   const CAMERA_POLL_MS = 4000;
-  const WEBRTC_CONNECT_MS = 8000;
+  // WebRTC connects within a second or two when the network allows it; a
+  // network that blocks the video port falls back to WebSocket video after this.
+  const WEBRTC_CONNECT_MS = 5000;
   const MSE_START_MS = 8000;
   // Smooth first: every frame is shown. Video arrives in uneven bursts, so the
   // player keeps a small cushion (MSE_TARGET_LAG_S) and catches up by playing
@@ -5020,8 +5022,11 @@
     cameraPlaceholder.style.display = "grid";
   }
 
-  async function openWebRtc(whepUrl, deviceId) {
-    const pc = new RTCPeerConnection();
+  // iceServers: Cloudflare TURN relay credentials from the server, for viewers
+  // outside Tailscale (empty on Tailscale, which connects directly).
+  async function openWebRtc(whepUrl, deviceId, iceServers) {
+    const relayed = Array.isArray(iceServers) && iceServers.length > 0;
+    const pc = new RTCPeerConnection(relayed ? { iceServers } : {});
     cameraPc = pc;
     pc.addTransceiver("video", { direction: "recvonly" });
     pc.addTransceiver("audio", { direction: "recvonly" });
@@ -5039,12 +5044,20 @@
     });
     connected.catch(() => {});
     await pc.setLocalDescription(await pc.createOffer());
-    // Wait briefly for the browser's own addresses (local only, no outside server).
+    // Collect the browser's addresses before sending the offer: its own (fast)
+    // and, when relayed, its Cloudflare relay address (a few hundred ms).
     await new Promise((resolve) => {
       if (pc.iceGatheringState === "complete") return resolve();
-      const t = setTimeout(resolve, 1500);
+      const t = setTimeout(resolve, relayed ? 3000 : 1500);
       pc.addEventListener("icegatheringstatechange", () => {
         if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
+      });
+      // The first relay address is enough: do not wait for slower fallbacks.
+      pc.addEventListener("icecandidate", (event) => {
+        if (relayed && event.candidate && event.candidate.type === "relay") {
+          clearTimeout(t);
+          setTimeout(resolve, 150);
+        }
       });
     });
     if (cameraPc !== pc) throw new Error("stopped");
@@ -5078,7 +5091,7 @@
       cameraKind = "WebRTC";
       cameraVideo.style.display = "block";
       try {
-        await openWebRtc(stream.whep_url, deviceId);
+        await openWebRtc(stream.whep_url, deviceId, stream.ice_servers);
         updateCameraStatus(deviceId);
         return;
       } catch (_) {

@@ -233,6 +233,11 @@ _WEBRTC_NETWORKS = [ipaddress.ip_network(n) for n in (
 )]
 
 
+def public_webrtc_enabled() -> bool:
+    """PUBLIC_IP set: the video port is open to the internet, so WebRTC is for everyone."""
+    return bool(os.getenv("PUBLIC_IP", "").strip())
+
+
 def webrtc_reachable(client_ip: str | None) -> bool:
     try:
         address = ipaddress.ip_address((client_ip or "").strip())
@@ -276,6 +281,159 @@ def open_mse_upstream(url: str):
 
     return connect(url, max_size=16 * 1024 * 1024, open_timeout=5,
                    user_agent_header="UFAMeasy-Server", compression=None)
+
+
+# --- WebRTC for everyone through Cloudflare's TURN relay ----------------------
+# Viewers outside Tailscale cannot reach MediaMTX's video port, and nothing is
+# opened to the internet. With a Cloudflare TURN key both ends relay through
+# Cloudflare instead: MediaMTX and the browser each connect OUT to
+# turn.cloudflare.com, so the VPS stays closed and its address hidden, and the
+# video travels over UDP (a lost packet costs one frame, nothing waits for it).
+# Empty key = off: those viewers get video over WebSocket as before.
+TURN_KEY_ID = os.getenv("CLOUDFLARE_TURN_KEY_ID", "").strip()
+TURN_KEY_SECRET = os.getenv("CLOUDFLARE_TURN_KEY_SECRET", "").strip()
+TURN_API_URL = "https://rtc.live.cloudflare.com/v1/turn/keys/{key}/credentials/generate-ice-servers"
+_TURN_HOSTS = {"turn.cloudflare.com", "stun.cloudflare.com"}
+# Browsers: one short-lived credential shared by all viewers, renewed hourly,
+# so a viewer always holds one valid for at least 5 more hours.
+VIEWER_TURN_TTL_S = 6 * 3600
+VIEWER_TURN_RENEW_S = 3600
+# MediaMTX: renewed daily, valid for 48 hours. Applying new credentials
+# restarts MediaMTX's WebRTC service (open players reconnect by themselves).
+SERVER_TURN_TTL_S = 48 * 3600
+SERVER_TURN_RENEW_S = 24 * 3600
+
+import threading as _threading
+import time as _time
+
+_turn_lock = _threading.Lock()
+_turn_cache: dict[str, tuple[float, int, list[dict]]] = {}
+_mediamtx_applied: list = []   # credentials last given to MediaMTX (it hides them)
+
+
+def turn_enabled() -> bool:
+    return bool(TURN_KEY_ID and TURN_KEY_SECRET)
+
+
+def _clean_ice_servers(payload) -> list[dict]:
+    """Keep only well-formed Cloudflare STUN/TURN entries from the API answer."""
+    servers = payload.get("iceServers") if isinstance(payload, dict) else None
+    if isinstance(servers, dict):
+        servers = [servers]
+    cleaned = []
+    for server in servers or []:
+        if not isinstance(server, dict):
+            continue
+        urls = server.get("urls")
+        urls = [urls] if isinstance(urls, str) else urls if isinstance(urls, list) else []
+        good = []
+        for url in urls:
+            if not isinstance(url, str):
+                continue
+            scheme, _, rest = url.partition(":")
+            host = rest.split("?", 1)[0].rsplit(":", 1)[0]
+            if scheme in {"stun", "turn", "turns"} and host in _TURN_HOSTS and ":53?" not in url:
+                good.append(url)
+        if not good:
+            continue
+        entry = {"urls": good}
+        if isinstance(server.get("username"), str) and isinstance(server.get("credential"), str):
+            entry["username"] = server["username"]
+            entry["credential"] = server["credential"]
+        elif any(u.startswith("turn") for u in good):
+            continue
+        cleaned.append(entry)
+    return cleaned
+
+
+def generate_turn_ice_servers(ttl: int, timeout: float = 8.0) -> list[dict]:
+    """Ask Cloudflare for short-lived TURN credentials (raises on failure)."""
+    import requests
+
+    response = requests.post(
+        TURN_API_URL.format(key=quote(TURN_KEY_ID, safe="")),
+        headers={"Authorization": f"Bearer {TURN_KEY_SECRET}", "User-Agent": "UFAMeasy-Server"},
+        json={"ttl": int(ttl)},
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    servers = _clean_ice_servers(response.json())
+    if not any("username" in s for s in servers):
+        raise ValueError("Cloudflare returned no TURN servers")
+    return servers
+
+
+def _cached_turn(kind: str, ttl: int, renew: int) -> list[dict] | None:
+    if not turn_enabled():
+        return None
+    now = _time.time()
+    with _turn_lock:
+        cached = _turn_cache.get(kind)
+        if cached and now - cached[0] < renew:
+            return cached[2]
+        try:
+            servers = generate_turn_ice_servers(ttl)
+        except Exception as exc:  # keep a still-valid credential through an outage
+            print(f"[media] Cloudflare TURN credentials failed: {exc}", flush=True)
+            if cached and now - cached[0] < cached[1] - 300:
+                return cached[2]
+            return None
+        _turn_cache[kind] = (now, ttl, servers)
+        return servers
+
+
+def viewer_ice_servers() -> list[dict] | None:
+    """ICE servers for a signed-in browser (None = no TURN configured/available)."""
+    return _cached_turn("viewer", VIEWER_TURN_TTL_S, VIEWER_TURN_RENEW_S)
+
+
+def mediamtx_ice_entries(servers: list[dict]) -> list[dict]:
+    """MediaMTX's webrtcICEServers2 form: TURN over UDP 3478 (normal) and TLS 443."""
+    entries = []
+    for server in servers:
+        if "username" not in server:
+            continue
+        for url in server["urls"]:
+            if (url.startswith("turn:") and ":3478?transport=udp" in url) or \
+                    (url.startswith("turns:") and ":443?transport=tcp" in url):
+                entries.append({"url": url, "username": server["username"],
+                                "password": server["credential"], "clientOnly": False})
+    return entries
+
+
+def _mediamtx_api(method: str, path: str, body: dict | None = None, timeout: float = 5.0):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    request = Request(f"http://{MEDIAMTX_HOST}:{MEDIAMTX_API_PORT}{path}", data=data, method=method,
+                      headers={"User-Agent": "UFAMeasy-Server", "Content-Type": "application/json"})
+    with urlopen(request, timeout=timeout) as response:
+        raw = response.read()
+    return json.loads(raw.decode("utf-8")) if raw.strip() else None
+
+
+def sync_mediamtx_turn() -> str:
+    """Make sure MediaMTX relays through Cloudflare too. Cheap when already set.
+
+    MediaMTX forgets runtime settings when it restarts, so this runs every
+    minute and puts them back. Returns what it did, for the log.
+    """
+    if not turn_enabled():
+        return "off"
+    servers = _cached_turn("mediamtx", SERVER_TURN_TTL_S, SERVER_TURN_RENEW_S)
+    if not servers:
+        return "no credentials"
+    wanted = mediamtx_ice_entries(servers)
+    if not wanted:
+        return "no usable TURN URLs"
+    # MediaMTX reads back "<redacted>" for usernames and passwords, so compare
+    # the URLs it has (they vanish when MediaMTX restarts) and remember the
+    # credentials applied here. Re-applying needlessly would restart its WebRTC.
+    current = (_mediamtx_api("GET", "/v3/config/global/get") or {}).get("webrtcICEServers2") or []
+    wanted_key = sorted((i["url"], i["username"], i["password"]) for i in wanted)
+    if sorted(i.get("url") for i in current) == sorted(i["url"] for i in wanted)             and _mediamtx_applied == wanted_key:
+        return "unchanged"
+    _mediamtx_api("PATCH", "/v3/config/global/patch", {"webrtcICEServers2": wanted})
+    _mediamtx_applied[:] = wanted_key
+    return "updated"
 
 
 def health(stream: MediaStream, timeout: float = 2.0) -> dict:
