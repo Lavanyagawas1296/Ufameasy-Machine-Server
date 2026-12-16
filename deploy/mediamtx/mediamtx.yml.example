@@ -13,6 +13,14 @@ webrtcAdditionalHosts: [REPLACE_WITH_VPS_TAILSCALE_IP]
 
 # HLS for https viewers, relayed by the server (/api/media/devices/<id>/hls/...).
 hlsAddress: :8888
+# Low-latency HLS. A segment cannot be shorter than the publisher's keyframe
+# interval (UFAMeasy now sends one keyframe a second), and players stay ~3
+# segments behind live, so these keep HLS at ~2-3 s instead of 7-8 s.
+# WebRTC (Tailscale viewers) stays under 1 s either way.
+hlsVariant: lowLatency
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsSegmentCount: 7
 
 # Path status for the server only (port not published).
 api: yes
