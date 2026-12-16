@@ -702,48 +702,122 @@ def session_ids_that_ran(device_id: str) -> set[str]:
     return {r[0] for r in rows}
 
 
-def job_run_states(device_id: str) -> dict[str, dict]:
-    """Per session: last execution_state, and when the job ran.
+_STOP_STATES = {"error", "fault", "estop", "e-stop", "emergency", "emergency_stop",
+                "stopped", "aborted", "cancelled", "canceled", "failed", "alarm"}
+_DONE_PCT = 99.0          # build progress treated as finished
+_STALE_S = 120            # no samples for this long while running/paused = crash
 
-    The machine goes idle -> running while a file runs and running -> loaded
-    when the job ends, so the run lasts from the first "running" sample to the
-    first "loaded" sample after the last "running" one.
+
+def _ts(value) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _judge_run(samples: list[tuple], now: datetime) -> dict:
+    """Outcome of one job from its (recorded_at, state, progress) samples.
+
+    Machine flow: idle -> running (paused <-> running allowed) -> loaded.
+    Completed only when build progress reached 100 %; a pause that is resumed
+    does not count. Interrupted: ended or went quiet while paused, went quiet
+    while running (crash / power loss), or left running below 100 % (operator
+    stop, emergency stop).
     """
-    out: dict[str, dict] = {}
+    run_started = run_ended = None
+    max_pct = 0.0
+    paused_s = 0.0
+    pause_at = None
+    stop_state = False
+    prev_state = None
+    last_t = None
+    for t_raw, state, pct in samples:
+        t = _ts(t_raw)
+        st = str(state or "").lower()
+        if pct is not None:
+            try:
+                max_pct = max(max_pct, float(pct))
+            except (TypeError, ValueError):
+                pass
+        if t is not None:
+            last_t = t
+        if not st:
+            continue
+        if st == "running":
+            if run_started is None:
+                run_started = t
+            if pause_at and t:
+                paused_s += (t - pause_at).total_seconds()
+            pause_at = None
+            run_ended = None
+        elif st == "paused":
+            if run_started is not None and pause_at is None:
+                pause_at = t
+        elif run_started is not None and prev_state in ("running", "paused") and run_ended is None:
+            run_ended = t
+            if pause_at and t:
+                paused_s += (t - pause_at).total_seconds()
+                pause_at = None
+            if st in _STOP_STATES:
+                stop_state = True
+        prev_state = st
+
+    if run_started is None:
+        return {}
+    last_state = prev_state or ""
+    quiet = last_t is None or (now - last_t).total_seconds() > _STALE_S
+    done = max_pct >= _DONE_PCT
+
+    if last_state == "running" and not quiet:
+        outcome = "running"
+    elif last_state == "paused" and not quiet:
+        outcome = "paused"
+    elif run_ended is not None and done and not stop_state:
+        outcome = "completed"
+    elif run_ended is None and done:
+        # Reached 100 % but the end sample never arrived.
+        outcome = "completed"
+    else:
+        outcome = "interrupted"
+
+    end = run_ended or (pause_at if last_state == "paused" else last_t)
+    if pause_at and end and end > pause_at and last_state != "paused":
+        paused_s += (end - pause_at).total_seconds()
+    duration = None
+    if end and outcome not in ("running", "paused"):
+        duration = max(0.0, (end - run_started).total_seconds() - paused_s)
+    return {
+        "outcome": outcome,
+        "last_state": last_state,
+        "progress_pct": round(max_pct, 1),
+        "run_started_at": run_started.isoformat() if run_started else None,
+        "run_ended_at": end.isoformat() if end and outcome not in ("running", "paused") else None,
+        "run_seconds": duration,
+    }
+
+
+def job_run_states(device_id: str, *, now: datetime | None = None) -> dict[str, dict]:
+    """Per session that ran a file: outcome (running / paused / completed /
+    interrupted), build progress and run duration excluding pauses."""
+    now = now or datetime.now(timezone.utc)
     with connection() as conn:
-        last = conn.execute(
-            """SELECT r.session_id, r.execution_state FROM runtime_log r
-               JOIN (SELECT r2.session_id, MAX(r2.id) AS last_id FROM runtime_log r2
-                     JOIN sessions s ON s.session_id = r2.session_id
-                     WHERE s.device_id = ? AND r2.execution_state IS NOT NULL
-                     GROUP BY r2.session_id) m ON m.last_id = r.id""",
+        rows = conn.execute(
+            """SELECT r.session_id, r.recorded_at, r.execution_state, r.progress_pct
+               FROM runtime_log r JOIN sessions s ON s.session_id = r.session_id
+               WHERE s.device_id = ? AND r.session_id IN (
+                   SELECT session_id FROM runtime_log WHERE lower(execution_state) = 'running')
+               ORDER BY r.session_id, r.id""",
             (device_id,),
         ).fetchall()
-        runs = conn.execute(
-            """SELECT r.session_id, MIN(r.recorded_at), MAX(r.recorded_at) FROM runtime_log r
-               JOIN sessions s ON s.session_id = r.session_id
-               WHERE s.device_id = ? AND lower(r.execution_state) = 'running'
-               GROUP BY r.session_id""",
-            (device_id,),
-        ).fetchall()
-        for sid, started, last_running in runs:
-            end = conn.execute(
-                """SELECT MIN(recorded_at) FROM runtime_log WHERE session_id = ?
-                   AND lower(COALESCE(execution_state, '')) NOT IN ('', 'running', 'paused')
-                   AND recorded_at > ?""",
-                (sid, last_running),
-            ).fetchone()
-            seen = conn.execute(
-                "SELECT MAX(recorded_at) FROM runtime_log WHERE session_id = ?", (sid,)
-            ).fetchone()
-            out[sid] = {
-                "run_started_at": started,
-                # Normally the "loaded" sample; if samples stopped mid-run, the last one seen.
-                "run_ended_at": (end[0] if end and end[0] else None),
-                "last_seen_at": seen[0] if seen else last_running,
-            }
-    for sid, state in last:
-        out.setdefault(sid, {})["last_state"] = str(state or "").lower()
+    grouped: dict[str, list[tuple]] = {}
+    for sid, t, st, pct in rows:
+        grouped.setdefault(sid, []).append((t, st, pct))
+    out = {}
+    for sid, samples in grouped.items():
+        judged = _judge_run(samples, now)
+        if judged:
+            out[sid] = judged
     return out
 
 
