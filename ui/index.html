@@ -4421,6 +4421,13 @@
     return h ? `${h} h ${m} min` : `${m} min`;
   }
 
+  function formatSeconds(sec) {
+    const mins = Math.round(Number(sec) / 60);
+    if (!(mins >= 1)) return '< 1 min';
+    const h = Math.floor(mins / 60), m = mins % 60;
+    return h ? `${h} h ${m} min` : `${m} min`;
+  }
+
   // Session status as shown to people: label + colour class.
   function sessionStatusView(status, isLiveSession) {
     const st = String(status || '').toLowerCase();
@@ -4459,27 +4466,28 @@
         const item = document.createElement('div');
         item.className = 'session-item';
         const sid = s.session_id || '';
-        // Machine flow: idle -> running while the file runs, running -> loaded when it ends.
-        const lastState = String(s.last_state || '').toLowerCase();
-        // Live only while samples are still arriving (a run whose samples stopped is not live).
-        const fresh = s.last_seen_at && (Date.now() - new Date(s.last_seen_at)) < 2 * 60 * 1000;
-        const isLive = !liveMarked && machineOnline && lastState === 'running' && fresh;
+        // Outcome is decided on the server from the state flow and build progress.
+        const outcome = String(s.outcome || '').toLowerCase();
+        const isLive = !liveMarked && machineOnline && (outcome === 'running' || outcome === 'paused');
         if (isLive) liveMarked = true;
-        const finished = !!s.run_ended_at;
-        const st = isLive ? { label: 'Running', cls: 'run' }
-          : finished ? { label: 'Completed', cls: 'on' }
+        const st = outcome === 'running' && isLive ? { label: 'Running', cls: 'run' }
+          : outcome === 'paused' && isLive ? { label: 'Paused', cls: 'warn' }
+          : outcome === 'completed' ? { label: 'Completed', cls: 'on' }
+          : outcome ? { label: 'Interrupted', cls: 'muted', reason: s.end_reason || '' }
           : sessionStatusView(s.status, false);
-        const runStart = s.run_started_at || s.started_at;
-        const runEnd = s.run_started_at ? (s.run_ended_at || s.last_seen_at) : s.ended_at;
+        const pct = s.progress_pct != null && outcome ? ` · ${Math.round(s.progress_pct)}% built` : '';
+        const durText = isLive ? 'in progress'
+          : s.run_seconds != null ? formatSeconds(s.run_seconds) + pct
+          : formatDuration(s.started_at, s.ended_at);
         const name = s.file_name && s.file_name.toLowerCase() !== 'unknown' ? s.file_name : 'No file selected';
         item.innerHTML = `
           <div class="session-header">
             <span class="sfile">${escapeHtml(name)}</span>
-            <span class="status-pill ${st.cls}">${st.label}</span>
+            <span class="status-pill ${st.cls}"${st.reason ? ` title="${escapeHtml(st.reason)}"` : ''}>${st.label}${st.reason ? ' · ' + escapeHtml(st.reason) : ''}</span>
           </div>
           <div class="session-meta">
             <span>Started: <strong>${formatDateTime(s.started_at)}</strong></span>
-            <span>Duration: <strong>${isLive ? 'in progress' : formatDuration(runStart, runEnd)}</strong></span>
+            <span>Duration: <strong>${durText}</strong></span>
           </div>
           <button class="session-view-btn" data-sid="${escapeHtml(sid)}">
             <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="vertical-align:middle;margin-right:4px;"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>

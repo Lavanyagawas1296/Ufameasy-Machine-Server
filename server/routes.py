@@ -918,13 +918,73 @@ def _is_machine_program(file_name: str | None) -> bool:
     return dot < 0 or name[dot:] not in _NON_MACHINE_EXTENSIONS
 
 
+# How the machine says a job ended (PrintJobEvent "status"). "failed" is the
+# workbench ending the job itself: emergency stop, lost controller, start failure.
+_JOB_END_REASON = {"stopped": "Stopped by operator", "aborted": "Aborted", "failed": "Machine fault"}
+
+
+def _job_end_events(device_id: str) -> list[tuple[datetime, str, str]]:
+    """(time, status, reason) of every job-end event the machine sent."""
+    from server import customer_stats
+    try:
+        with customer_stats.device_scope(device_id):
+            events = customer_stats._print_events()
+    except Exception:  # telemetry store missing or unreadable: fall back to states
+        return []
+    out = []
+    for when, _id, _sid, payload in events:
+        status = str(payload.get("status") or "").strip().lower()
+        if status == "completed":
+            out.append((when, status, ""))
+        elif status in _JOB_END_REASON:
+            msg = str(payload.get("error_message") or "").strip()
+            out.append((when, status, msg[:120] if status == "failed" and msg else _JOB_END_REASON[status]))
+    return out
+
+
+def _with_job_end_events(device_id: str, runs: dict[str, dict]) -> dict[str, dict]:
+    """The machine's own job-end event wins over the state/progress guess.
+
+    Job events carry the workbench project id, not the server session id, so
+    they are matched by time: the end event that falls inside the run.
+    """
+    events = _job_end_events(device_id)
+    if not events:
+        return runs
+    for run in runs.values():
+        start = _parse_iso(run.get("run_started_at"))
+        end = _parse_iso(run.get("run_ended_at"))
+        if start is None or end is None:
+            continue
+        lo, hi = start - timedelta(seconds=30), end + timedelta(minutes=2)
+        hits = [e for e in events if lo <= e[0] <= hi]
+        if not hits:
+            continue
+        _when, status, reason = min(hits, key=lambda e: abs((e[0] - end).total_seconds()))
+        if status == "completed":
+            run["outcome"] = "completed"
+            run.pop("end_reason", None)
+        else:
+            run["outcome"] = "interrupted"
+            run["end_reason"] = reason
+    return runs
+
+
+def _parse_iso(value) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
 @router.get("/sessions", dependencies=[Depends(_machine_dashboard)])
 def list_sessions(request: Request, device_id: str | None = None):
     device_id = device_id.strip() if device_id and device_id.strip() else None
     if device_id:
         _device_access(device_id, request)
         ran = db.session_ids_that_ran(device_id)
-        runs = db.job_run_states(device_id)
+        runs = _with_job_end_events(device_id, db.job_run_states(device_id))
         return [
             {
                 **s,
