@@ -436,6 +436,13 @@
     .status-pill.muted { background: var(--panel3); color: var(--muted); border: 1px solid var(--border); }
 
     /* G-code job settings (History) */
+    .gp-key { padding: 14px; max-width: 560px; }
+    .gp-key h4 { margin: 0 0 10px; font-size: 14px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: .06em; }
+    .gp-key dl { display: grid; grid-template-columns: 1fr auto; gap: 8px 24px; margin: 0; font-size: 17px; }
+    .gp-key dt { color: var(--text); font-weight: 600; }
+    .gp-key dd { margin: 0; color: var(--heading); font-family: var(--font-mono); font-weight: 700; text-align: right; }
+    .gp-toggle { margin: 0 14px 6px; }
+    .gp-grid[hidden] { display: none; }
     .gp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; padding: 14px; }
     .gp-section h4 { margin: 0 0 8px; font-size: 12px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: .06em; }
     .gp-section dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 0; font-size: 13px; }
@@ -4387,21 +4394,52 @@
         panelContent.innerHTML = '<div class="hist-panel-empty">No job settings for this session. Settings are read from the G-code file header; jobs run before this feature, or files without a UFAMeasy header, have none.</div>';
         return;
       }
-      let html = '<div class="gp-grid">';
-      sections.forEach(sec => {
+      // UFAMEASY_* lines are internal tracking ids, not job settings.
+      const all = sections.map(sec => ({
+        section: sec.section,
+        params: (sec.params || []).filter(p => !String(p.name).startsWith('UFAMEASY_')),
+      })).filter(sec => sec.params.length);
+      const total = all.reduce((n, sec) => n + sec.params.length, 0);
+      const key = keyJobSettings(all);
+      let html = '<section class="gp-key"><h4>Key settings</h4><dl>';
+      key.forEach(p => { html += `<dt>${escapeHtml(p.name)}</dt><dd>${escapeHtml(p.value)}</dd>`; });
+      html += '</dl></section>';
+      html += `<button type="button" class="action-btn gp-toggle" aria-expanded="false">Show all settings (${total})</button>`;
+      html += '<div class="gp-grid" hidden>';
+      all.forEach(sec => {
         html += `<section class="gp-section"><h4>${escapeHtml(sec.section)}</h4><dl>`;
-        // UFAMEASY_* lines are internal tracking ids, not job settings.
-        (sec.params || []).filter(p => !String(p.name).startsWith('UFAMEASY_')).forEach(p => {
-          html += `<dt>${escapeHtml(p.name)}</dt><dd>${escapeHtml(p.value)}</dd>`;
-        });
+        sec.params.forEach(p => { html += `<dt>${escapeHtml(p.name)}</dt><dd>${escapeHtml(p.value)}</dd>`; });
         html += '</dl></section>';
       });
       html += '</div>';
       panelContent.innerHTML = html;
+      const toggle = panelContent.querySelector('.gp-toggle');
+      const grid = panelContent.querySelector('.gp-grid');
+      if (!key.length) { grid.hidden = false; toggle.remove(); panelContent.querySelector('.gp-key').remove(); }
+      toggle?.addEventListener('click', () => {
+        grid.hidden = !grid.hidden;
+        toggle.setAttribute('aria-expanded', String(!grid.hidden));
+        toggle.textContent = grid.hidden ? `Show all settings (${total})` : 'Show key settings only';
+      });
     } catch (e) {
       panelContent.innerHTML = '<div class="hist-panel-empty" style="color:var(--red);">Could not load the job settings.</div>';
       console.error('fetchSessionDetails error', e);
     }
+  }
+
+  // The few settings people look at first; everything else is behind "Show all".
+  const KEY_JOB_SETTINGS = [
+    'laser power (%)', 'spot size', 'layer thickness', 'deposition feedrate',
+    'powder flow rate', 'target bead width', 'fill pattern', 'interlayer dwell',
+  ];
+  function keyJobSettings(sections) {
+    const params = sections.flatMap(sec => sec.params);
+    const find = (name) => params.find(p => String(p.name).toLowerCase().startsWith(name));
+    const picked = KEY_JOB_SETTINGS.map(find).filter(Boolean);
+    // Only the powder feeders that were on.
+    params.filter(p => /^powder feeder \d/i.test(p.name) && /on/i.test(String(p.value)) && !/off/i.test(String(p.value)))
+      .forEach(p => picked.push(p));
+    return picked;
   }
 
   function formatDateTime(iso) {
