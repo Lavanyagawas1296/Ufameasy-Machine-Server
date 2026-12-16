@@ -2819,34 +2819,8 @@
                 </select>
               </div>
 
-              <!-- 5 Positions: X, Z, C on left; Y, B on right -->
-              <div class="pos-5axis-grid">
-                <!-- Row 1: X & Y -->
-                <div class="pos-axis-item">
-                  <span class="pos-axis-label">X</span>
-                  <span class="pos-axis-val" id="axis-X">—</span>
-                </div>
-                <div class="pos-axis-item">
-                  <span class="pos-axis-label">Y</span>
-                  <span class="pos-axis-val" id="axis-Y">—</span>
-                </div>
-
-                <!-- Row 2: Z & B -->
-                <div class="pos-axis-item">
-                  <span class="pos-axis-label">Z</span>
-                  <span class="pos-axis-val" id="axis-Z">—</span>
-                </div>
-                <div class="pos-axis-item">
-                  <span class="pos-axis-label">B</span>
-                  <span class="pos-axis-val" id="axis-B">—</span>
-                </div>
-
-                <!-- Row 3: C -->
-                <div class="pos-axis-item">
-                  <span class="pos-axis-label">C</span>
-                  <span class="pos-axis-val" id="axis-C">—</span>
-                </div>
-              </div>
+              <!-- Axis items are built from the machine's fitted axes (renderAxisGrid). -->
+              <div class="pos-5axis-grid" id="axisGrid"></div>
 
               <!-- Status Indicators: LASER • POWDER • GAS • PF GAS -->
               <div class="indicators-row">
@@ -2914,12 +2888,12 @@
                   <div class="equip-name">Powder</div>
                   <div id="rtPowder"><span class="status-pill muted">—</span></div>
                 </div>
-                <!-- Light -->
+                <!-- Pointer (the machine's light_enabled signal) -->
                 <div class="equip-item">
                   <div class="equip-icon" style="color:#ca8a04;">
-                    <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><line x1="9" y1="18" x2="15" y2="18"/><line x1="10" y1="22" x2="14" y2="22"/><path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14"/></svg>
+                    <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
                   </div>
-                  <div class="equip-name">Light</div>
+                  <div class="equip-name">Pointer</div>
                   <div id="rtLight"><span class="status-pill muted">—</span></div>
                 </div>
               </div>
@@ -3526,11 +3500,7 @@
   const topbarFile = document.getElementById("topbarFile");
   const rtPosition = document.getElementById("rtPosition");
   const posModeSelect = document.getElementById("posModeSelect");
-  const axisX = document.getElementById("axis-X");
-  const axisY = document.getElementById("axis-Y");
-  const axisZ = document.getElementById("axis-Z");
-  const axisB = document.getElementById("axis-B");
-  const axisC = document.getElementById("axis-C");
+  const axisGrid = document.getElementById("axisGrid");
   const indLaser = document.getElementById("indLaser");
   const indPowder = document.getElementById("indPowder");
   const indGas = document.getElementById("indGas");
@@ -3915,51 +3885,68 @@
   }
 
   // Format 5 Axis Signed Display: +000.000 mm (Matching media_1789274280799.png)
-  function formatSignedAxis(val) {
+  function formatSignedAxis(val, letter = "X") {
+    const unit = "ABC".includes(letter) ? "°" : " mm";
     const n = Number(val);
-    if (!Number.isFinite(n)) return "+000.000 mm";
+    if (!Number.isFinite(n)) return `+000.000${unit}`;
     const sign = n >= 0 ? "+" : "-";
-    const abs = Math.abs(n);
-    const intPart = Math.floor(abs).toString().padStart(3, "0");
-    const decPart = (abs % 1).toFixed(3).substring(2);
-    return `${sign}${intPart}.${decPart} mm`;
+    const [intPart, decPart] = Math.abs(n).toFixed(3).split(".");
+    return `${sign}${intPart.padStart(3, "0")}.${decPart}${unit}`;
   }
 
-  // 5-Axis update (X, Y, Z, B, C)
+  // Fitted axes in controller-channel order, sent by UFAMeasy with each
+  // position (Preferences > Motion Control: axis order + axes fitted), e.g.
+  // X Y Z A C (DED) or X Y Z A (PGP). Older UFAMeasy builds send none.
+  const DEFAULT_AXES = ["X", "Y", "Z", "B", "C"];
+  let machineAxes = DEFAULT_AXES;
+  let axisValueEls = {};
+
+  function renderAxisGrid(letters) {
+    machineAxes = letters;
+    axisValueEls = {};
+    if (!axisGrid) return;
+    axisGrid.innerHTML = "";
+    letters.forEach(letter => {
+      const item = document.createElement("div");
+      item.className = "pos-axis-item";
+      const label = document.createElement("span");
+      label.className = "pos-axis-label";
+      label.textContent = letter;
+      const val = document.createElement("span");
+      val.className = "pos-axis-val";
+      val.textContent = "—";
+      item.append(label, val);
+      axisGrid.append(item);
+      axisValueEls[letter] = val;
+    });
+  }
+  renderAxisGrid(DEFAULT_AXES);
+
+  function setMachineAxes(value) {
+    let letters = value;
+    if (typeof letters === "string") { try { letters = JSON.parse(letters); } catch (_) { letters = null; } }
+    if (!Array.isArray(letters) || letters.length < 3) letters = DEFAULT_AXES;
+    letters = letters.map(l => String(l).toUpperCase());
+    if (letters.join() !== machineAxes.join()) renderAxisGrid(letters);
+  }
+
   function update5AxisDisplay() {
     if (machineOffline) return;
     const mode = posModeSelect ? posModeSelect.value : "xma";
     const valObj = latestPositionSets[mode] || latestPositionSets["xma"];
-    if (!valObj) return;
-
-    let x = 0, y = 0, z = 0, b = 0, c = 0;
-
-    if (Array.isArray(valObj)) {
-      x = valObj[0] ?? 0;
-      y = valObj[1] ?? 0;
-      z = valObj[2] ?? 0;
-      if (valObj.length === 5) {
-        b = valObj[3] ?? 0;
-        c = valObj[4] ?? 0;
-      } else if (valObj.length >= 6) {
-        b = valObj[3] ?? 0;
-        c = valObj[4] ?? 0;
-      }
-    } else if (typeof valObj === 'object') {
-      x = valObj.X ?? valObj.x ?? 0;
-      y = valObj.Y ?? valObj.y ?? 0;
-      z = valObj.Z ?? valObj.z ?? 0;
-      b = valObj.B ?? valObj.b ?? 0;
-      c = valObj.C ?? valObj.c ?? 0;
+    if (!valObj) {
+      Object.values(axisValueEls).forEach(el => { el.textContent = "—"; });
+      return;
     }
-
-    if (axisX) axisX.textContent = formatSignedAxis(x);
-    if (axisY) axisY.textContent = formatSignedAxis(y);
-    if (axisZ) axisZ.textContent = formatSignedAxis(z);
-    if (axisB) axisB.textContent = formatSignedAxis(b);
-    if (axisC) axisC.textContent = formatSignedAxis(c);
-
-    if (rtPosition) rtPosition.textContent = `X: ${x} | Y: ${y} | Z: ${z} | B: ${b} | C: ${c}`;
+    // Arrays are indexed by controller channel; objects by axis letter.
+    const parts = machineAxes.map((letter, i) => {
+      let v = 0;
+      if (Array.isArray(valObj)) v = valObj[i] ?? 0;
+      else if (typeof valObj === "object") v = valObj[letter] ?? valObj[letter.toLowerCase()] ?? 0;
+      if (axisValueEls[letter]) axisValueEls[letter].textContent = formatSignedAxis(v, letter);
+      return `${letter}: ${v}`;
+    });
+    if (rtPosition) rtPosition.textContent = parts.join(" | ");
   }
 
   posModeSelect?.addEventListener("change", update5AxisDisplay);
@@ -4235,7 +4222,7 @@
     const grid = document.getElementById('rtLiveGrid');
     if (!grid) return;
     grid.innerHTML = '';
-    const skip = new Set(['laser_enabled', 'gas_enabled', 'shielding_enabled', 'pf_gas_on', 'current_file', 'connection_state', 'laser_power_pct', 'machine_connected', 'progress_pct', 'remaining_time', 'time_remaining', 'remaining_seconds', 'DS028', 'xma', 'xmr', 'xwa', 'xwr', 'laser_on', 'session_id', 'id', 'powder_enabled', 'light_enabled', 'powder_feeder_rate', 'powder_feed_rate', 'powder_flow_rate']);
+    const skip = new Set(['laser_enabled', 'gas_enabled', 'shielding_enabled', 'pf_gas_on', 'current_file', 'connection_state', 'laser_power_pct', 'machine_connected', 'progress_pct', 'remaining_time', 'time_remaining', 'remaining_seconds', 'DS028', 'axes', 'xma', 'xmr', 'xwa', 'xwr', 'laser_on', 'session_id', 'id', 'powder_enabled', 'light_enabled', 'powder_feeder_rate', 'powder_feed_rate', 'powder_flow_rate']);
     let count = 0;
     Object.entries(data).forEach(([k, v]) => {
       if (skip.has(k) || v == null) return;
@@ -4648,6 +4635,7 @@
           connected: stateData.machine_connected ?? stateData.RT006,
           connection_state: stateData.connection_state ?? stateData.RT007
         });
+        setMachineAxes(stateData.axes);
         if (stateData.xma) updateMachinePosition(stateData.xma, "xma");
         if (stateData.xmr) updateMachinePosition(stateData.xmr, "xmr");
         if (stateData.xwa) updateMachinePosition(stateData.xwa, "xwa");
@@ -6894,6 +6882,8 @@
 
         case "position_update": {
           const pData = msg.data || {};
+          if (msg.device_id && deviceSelect && msg.device_id !== deviceSelect.value) break;
+          if ("axes" in pData) setMachineAxes(pData.axes);
           if (pData.xma) updateMachinePosition(pData.xma, "xma");
           if (pData.xmr) updateMachinePosition(pData.xmr, "xmr");
           if (pData.xwa) updateMachinePosition(pData.xwa, "xwa");

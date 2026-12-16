@@ -528,7 +528,8 @@ def _handle_message(msg):
             data = json.loads(payload)
             # Make the latest axes available to API clients as well as live
             # WebSocket viewers. Position uses its own high-rate MQTT topic.
-            for axis_key in ("xma", "xmr", "xwa", "xwr"):
+            # "axes" = fitted axis letters in channel order, from UFAMeasy.
+            for axis_key in ("axes", "xma", "xmr", "xwa", "xwr"):
                 if axis_key in data:
                     state.update_parameter(device_id, axis_key, data[axis_key])
             _broadcast({

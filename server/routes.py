@@ -905,17 +905,17 @@ async def view_logs(device_id: str, request: Request, limit: int = 1000):
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return {"logs": rows}
 
-# Project / CAD files are opened in UFAMeasy but never run on the machine.
-_NON_MACHINE_EXTENSIONS = {
-    ".fcstd", ".fcstd1", ".step", ".stp", ".stl", ".3mf", ".obj", ".iges", ".igs",
-    ".brep", ".brp", ".dxf", ".dwg", ".svg", ".amf", ".ply", ".json", ".txt",
+# Only G-code programs count as machine runs. An allowlist, so project and
+# model files UFAMeasy may add later (.ufam, .fcstd, .stl, ...) never show up.
+_MACHINE_PROGRAM_EXTENSIONS = {
+    ".gcode", ".gcd", ".gc", ".gco", ".nc", ".ngc", ".tap", ".cnc", ".mpf",
 }
 
 
 def _is_machine_program(file_name: str | None) -> bool:
     name = str(file_name or "").strip().lower()
     dot = name.rfind(".")
-    return dot < 0 or name[dot:] not in _NON_MACHINE_EXTENSIONS
+    return dot >= 0 and name[dot:] in _MACHINE_PROGRAM_EXTENSIONS
 
 
 # How the machine says a job ended (PrintJobEvent "status"). "failed" is the
@@ -988,13 +988,14 @@ def list_sessions(request: Request, device_id: str | None = None):
         return [
             {
                 **s,
-                "ran": s["session_id"] in ran and _is_machine_program(s.get("file_name")),
+                "ran": s["session_id"] in ran,
                 **runs.get(s["session_id"], {}),
             }
             for s in db.list_sessions(device_id)
+            if _is_machine_program(s.get("file_name"))
         ]
     allowed = current_user(request).allowed_device_ids()
-    sessions = db.list_sessions(None)
+    sessions = [s for s in db.list_sessions(None) if _is_machine_program(s.get("file_name"))]
     if allowed is None:
         return sessions
     permitted = set(allowed)
