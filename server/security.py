@@ -20,6 +20,7 @@ next request (within ``_CACHE_TTL_S``).  Passwords are hashed with Argon2id.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
 import secrets
 import threading
@@ -221,13 +222,48 @@ def authenticate_device(device_id: str, password: str):
     device_id = (device_id or "").strip()
     if not device_id or not password:
         return None
+    # Status and live credentials are read on every request, so disabling a
+    # machine or revoking/rotating a credential takes effect immediately.
     if db.device_status(device_id) in (None, "suspended"):
         return None
+    fingerprint = _device_fingerprint(device_id, password)
     for credential in db.live_device_credentials(device_id):
-        if verify_password(credential["password_hash"], password):
-            db.touch_device_credential(credential["credential_id"])
+        key = (credential["credential_id"], credential["password_hash"])
+        known = _verified_devices.get(key)
+        if (known is not None and hmac.compare_digest(known, fingerprint))                 or verify_password(credential["password_hash"], password):
+            _remember_device(key, fingerprint, credential["credential_id"])
             return credential["device_id"]
     return None
+
+
+# Machines upload every second or so. A full Argon2 check each time costs the
+# server ~0.1-0.5 s per upload, so a password that already passed it for this
+# exact stored credential is remembered (as a keyed hash, never in clear)
+# until the server restarts. Revocation still works: only live credentials,
+# read from the database above, are ever compared.
+_DEVICE_CACHE_KEY = secrets.token_bytes(32)
+_DEVICE_CACHE_MAX = 1000
+_DEVICE_TOUCH_EVERY_S = 60.0
+_verified_devices: dict[tuple, str] = {}
+_device_touched: dict[int, float] = {}
+_device_cache_lock = threading.Lock()
+
+
+def _device_fingerprint(device_id: str, password: str) -> str:
+    return hmac.new(_DEVICE_CACHE_KEY, f"{device_id}|{password}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _remember_device(key: tuple, fingerprint: str, credential_id: int) -> None:
+    now = time.monotonic()
+    with _device_cache_lock:
+        if key not in _verified_devices and len(_verified_devices) >= _DEVICE_CACHE_MAX:
+            _verified_devices.clear()
+        _verified_devices[key] = fingerprint
+        touch = now - _device_touched.get(credential_id, -_DEVICE_TOUCH_EVERY_S) >= _DEVICE_TOUCH_EVERY_S
+        if touch:
+            _device_touched[credential_id] = now
+    if touch:
+        db.touch_device_credential(credential_id)
 
 
 # ---------------------------------------------------------------------------
