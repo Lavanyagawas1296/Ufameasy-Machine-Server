@@ -887,6 +887,21 @@ function connectLive() {
   }
 }
 
+// ---------------------------------------------------------------- phone/tablet menu
+// On laptops the same links sit in the header and the button is hidden (app.css).
+function setMenu(open) {
+  $("headerMenu").classList.toggle("is-open", open);
+  $("menuButton").setAttribute("aria-expanded", String(open));
+}
+$("menuButton").addEventListener("click", () => setMenu(!$("headerMenu").classList.contains("is-open")));
+document.addEventListener("click", (event) => { if (!event.target.closest("#headerMenu, #menuButton")) setMenu(false); });
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !$("headerMenu").classList.contains("is-open")) return;
+  setMenu(false);
+  $("menuButton").focus();
+});
+addEventListener("pageshow", () => setMenu(false));   // closed again after the browser's Back button
+
 // ---------------------------------------------------------------- wire up
 document.querySelectorAll("[data-period]").forEach((button) => button.addEventListener("click", () => choosePeriod(button.dataset.period)));
 for (const id of ["fromDate", "toDate"]) $(id).addEventListener("change", onDateChange);

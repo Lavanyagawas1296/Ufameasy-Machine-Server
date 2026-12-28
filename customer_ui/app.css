@@ -75,18 +75,43 @@ button { cursor: pointer; }
 .mobile-header-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .mobile-title-main { font-size: 19px; font-weight: 600; color: var(--text); line-height: 1.2; }
 .mobile-title-sub { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; color: var(--muted); white-space: nowrap; }
+@media (max-width: 639px) { .mobile-machine-label { display: none; } }   /* the room goes to the name */
 #mobileMachineName { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .header-meta { grid-column: 2; margin: 0; display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
 .header-meta form { margin: 0; }
 .header-links { display: flex; align-items: center; gap: 10px; }
 @media (max-width: 1023px) {
-  .header-meta { display: contents; }
-  .header-meta form { grid-column: 2; grid-row: 1; }
-  .header-links { grid-column: 1 / -1; grid-row: 2; justify-content: center; flex-wrap: wrap; gap: 0 18px; }
-  .header-links a { display: inline-flex; align-items: center; min-height: 36px; white-space: nowrap; }
+  /* Title and menu button, then the machine dropdown on a full row */
+  .topbar-inner { position: relative; grid-template-columns: minmax(0, 1fr); }
+  .mobile-header-title { gap: 10px; }
+  .mobile-title-main { display: flex; align-items: center; min-height: 40px; padding-right: 52px; }
+  .mobile-title-sub .machine-select { flex: 1; min-height: 44px; }
+  .header-meta { position: absolute; top: 6px; right: 0; }
+  .menu-button {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 40px; height: 40px; padding: 0; border: 0; border-radius: 999px;
+    background: var(--card); color: var(--navy); box-shadow: var(--shadow);
+  }
+  .menu-button svg { width: 20px; height: 20px; }
+  .header-menu {
+    display: none; position: absolute; top: 46px; right: 0; z-index: 25;
+    min-width: 220px; padding: 6px; border: 1px solid var(--border); border-radius: 16px;
+    background: var(--card); box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+  }
+  .header-menu.is-open { display: block; }
+  .header-links { flex-direction: column; align-items: stretch; gap: 0; }
+  .header-links a, .header-meta .link-button {
+    display: flex; align-items: center; justify-content: flex-start; gap: 12px;
+    width: 100%; height: auto; min-height: 44px; padding: 0 12px; border-radius: 10px;
+    background: none; box-shadow: none; color: var(--text); text-decoration: none;
+    font-size: 15px; font-weight: 600; white-space: nowrap;
+  }
+  .header-links a:hover, .header-meta .link-button:hover { background: #F1F4F8; }
+  .link-icon, .logout-icon { flex: none; width: 20px; height: 20px; color: var(--navy); }
+  .logout-text { order: 1; }
   /* iPhones zoom the whole page when a field smaller than 16px is tapped. */
   input, select, .machine-select { font-size: 16px; }
-  .mobile-title-sub .machine-select { max-width: min(100%, 20rem); }
+  .mobile-title-sub .machine-select { max-width: 24rem; }
   #page-logs > h1 { display: none; }   /* the header already says Logs */
   .header-links:not(:has(a:not([hidden]))) { display: none; }
 }
@@ -95,8 +120,6 @@ button { cursor: pointer; }
   width: 44px; height: 44px; min-height: 44px; border-radius: 999px; border: 0;
   background: var(--card); color: var(--text); box-shadow: var(--shadow); padding: 0;
 }
-.logout-text { display: none; }
-.logout-icon { display: block; width: 18px; height: 18px; }
 
 /* Page & Cards */
 .shell { padding: 8px 0 12px; }
@@ -234,11 +257,32 @@ a.button.is-disabled { pointer-events: none; }
 .tone-warn { color: var(--warn); }
 .tone-bad { color: var(--bad); }
 
+/* Phones: compact summary, so the report itself starts on the first screen */
+.note-short { display: none; }
+@media screen and (max-width: 639px) {
+  .topbar { padding-top: 4px; }
+  .shell { padding-top: 10px; }
+  .mobile-title-sub .machine-select { max-width: none; }
+  .page { --page-gap: 16px; }
+  .loading-note:empty { margin-top: -8px; }   /* no gap for a message that is not there */
+  .kpis { gap: 12px; }
+  .kpi { grid-template-columns: 32px minmax(0, 1fr); column-gap: 10px; padding: 10px 12px; border-radius: 16px; }
+  .kpi-icon { width: 32px; height: 32px; border-radius: 10px; }
+  .kpi-icon svg { width: 17px; height: 17px; }
+  .kpi-value { font-size: 20px; margin: 0 0 2px; }
+  .kpi-sub { font-size: 11px; padding: 2px 7px; min-height: 0; border-radius: 8px; }
+  /* Run time: one slim row, its note on the right */
+  .kpi-wide { grid-template-columns: 32px auto minmax(0, 1fr); }
+  .kpi-wide .kpi-value { margin: 0; }
+  .kpi-wide .kpi-sub { grid-column: 3; grid-row: 1 / span 2; place-self: center end; }
+  .note-long { display: none; }
+  .note-short { display: inline; }
+  .period-actions .button { min-height: 40px; font-size: 14px; }
+}
+
 /* Smallest phones */
 @media (max-width: 359px) {
   .segmented button { font-size: 13px; padding: 0 2px; }
-  .kpi { grid-template-columns: 34px minmax(0, 1fr); column-gap: 8px; padding: 12px 10px; }
-  .kpi-icon { width: 34px; height: 34px; border-radius: 10px; }
 }
 
 /* Parts by mould */
@@ -482,7 +526,8 @@ pre { max-height: min(460px, 55vh); overflow: auto; white-space: pre-wrap; overf
 /* Desktop / Laptop (>=1024px) */
 @media (min-width: 1024px) {
   body { padding-bottom: 0; }
-  .mobile-header-title, .mobile-bottom-nav, .logout-icon { display: none; }
+  .mobile-header-title, .mobile-bottom-nav, .logout-icon, .link-icon, .menu-button { display: none; }
+  .header-menu { display: contents; }
   .brand, .page-nav, .logout-text { display: flex; }
   .header-meta > span { display: inline-flex; }
   .topbar { background: var(--card); border-bottom: 1px solid var(--border); padding-top: 0; }
