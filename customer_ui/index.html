@@ -6,15 +6,15 @@
 <meta name="color-scheme" content="light">
 <title>Usage report</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="customer-assets/app.css?v=31">
-<script src="customer-assets/app.js?v=29" defer></script>
+<link rel="stylesheet" href="customer-assets/app.css?v=35">
+<script src="customer-assets/app.js?v=30" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main-content">Skip to content</a>
 <header class="topbar">
   <div class="topbar-inner">
     <div class="brand"><img class="brand-logo" src="customer-assets/Unnati.png" alt="" width="29" height="32"><span class="product-name">UFAMeasy</span><span class="product-sub">Machine monitoring</span></div>
-    <div class="mobile-header-title"><span class="mobile-title-main" id="mobilePageTitle">Usage report</span><span class="mobile-title-sub">Machine: <span id="mobileMachineName">Machine 01</span><select id="mobileMachineSelect" class="machine-select" hidden aria-label="Select machine"></select></span></div>
+    <div class="mobile-header-title"><span class="mobile-title-main" id="mobilePageTitle">Usage report</span><span class="mobile-title-sub"><span class="mobile-machine-label">Machine:</span><span id="mobileMachineName">Machine 01</span><select id="mobileMachineSelect" class="machine-select" hidden aria-label="Select machine"></select></span></div>
     <nav class="page-nav" aria-label="Primary">
       <a href="#report" data-route-link="report">Usage report</a>
       <a href="#logs" data-route-link="logs">Logs</a>
@@ -22,12 +22,15 @@
     <div class="header-meta">
       <span class="machine-picker">Machine: <strong id="machineName">Machine 01</strong><select id="machineSelect" class="machine-select" hidden aria-label="Select machine"></select></span>
       <span class="subtle" id="freshness" aria-live="polite">Last updated —</span>
+      <button class="menu-button" id="menuButton" type="button" aria-label="Menu" aria-expanded="false" aria-controls="headerMenu"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
+      <div class="header-menu" id="headerMenu">
       <div class="header-links">
-      <a class="subtle" id="machineDashLink" href="/?view=machine" hidden>Machine dashboard</a>
-      <a class="subtle" id="orgConsoleLink" href="/org" hidden>Organisation</a>
-      <a class="subtle" id="ownPasswordLink" href="/account" hidden>My password</a>
+      <a class="subtle" id="machineDashLink" href="/?view=machine" title="Machine dashboard" hidden><svg class="link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg><span class="link-text">Machine dashboard</span></a>
+      <a class="subtle" id="orgConsoleLink" href="/org" title="Organisation" hidden><svg class="link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="1.5"/><path d="M9 7h.01M15 7h.01M9 11h.01M15 11h.01M10 21v-5h4v5"/></svg><span class="link-text">Organisation</span></a>
+      <a class="subtle" id="ownPasswordLink" href="/account" title="My password" hidden><svg class="link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/></svg><span class="link-text">My password</span></a>
       </div>
       <form action="logout" method="post"><button class="link-button" type="submit" aria-label="Log out"><span class="logout-text">Log out</span><svg class="logout-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></button></form>
+      </div>
     </div>
   </div>
 </header>
@@ -106,11 +109,11 @@
         </article>
         <article class="card kpi">
           <div class="kpi-head"><span class="kpi-icon kpi-icon-warn" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></span><h2>Stopped early</h2></div>
-          <p class="kpi-value tone-warn" id="kpiStopped">—</p><p class="kpi-sub">Stopped before the end</p>
+          <p class="kpi-value tone-warn" id="kpiStopped">—</p><p class="kpi-sub"><span class="note-long">Stopped before the end</span><span class="note-short">Before the end</span></p>
         </article>
         <article class="card kpi">
           <div class="kpi-head"><span class="kpi-icon kpi-icon-bad" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span><h2>Machine faults</h2></div>
-          <p class="kpi-value tone-bad" id="kpiFaults">—</p><p class="kpi-sub">Emergency stop or lost connection</p>
+          <p class="kpi-value tone-bad" id="kpiFaults">—</p><p class="kpi-sub"><span class="note-long">Emergency stop or lost connection</span><span class="note-short">E-stop / lost link</span></p>
         </article>
       </section>
 
