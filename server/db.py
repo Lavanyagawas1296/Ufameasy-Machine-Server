@@ -51,6 +51,10 @@ _engines_lock = Lock()
 DBError = (sqlite3.Error, psycopg.Error)
 IntegrityError = (sqlite3.IntegrityError, psycopg.IntegrityError)
 
+# Accounts (active users, the company admin included) a new company may have.
+# The super admin changes it per company on /admin.
+DEFAULT_MAX_USERS = 10
+
 
 # ---------------------------------------------------------------------------
 # Backend selection and connections
@@ -322,9 +326,12 @@ def _init_sqlite() -> None:
         legacy_columns = {
             "devices": (("machine_ip", "TEXT"), ("company_id", "INTEGER"), ("site_id", "INTEGER"),
                         ("company_disabled", "INTEGER NOT NULL DEFAULT 0")),
-            "users": (("all_devices", "INTEGER NOT NULL DEFAULT 1"),),
+            "users": (("all_devices", "INTEGER NOT NULL DEFAULT 1"),
+                      ("locked_by_admin", "INTEGER NOT NULL DEFAULT 0")),
             "device_credentials": (("broker_hash", "TEXT"),),
-            "companies": (("dashboards", "TEXT"),),
+            "companies": (("dashboards", "TEXT"),
+                          ("max_users", f"INTEGER NOT NULL DEFAULT {DEFAULT_MAX_USERS}"),
+                          ("is_active", "INTEGER NOT NULL DEFAULT 1")),
             "sessions": (("gcode_params", "TEXT"),),
             "rmc_server_files": (("company_id", "INTEGER"),),
             "rmc_control_locks": (
@@ -1190,8 +1197,55 @@ def insert_telemetry_events(events: list[dict], device_id: str | None = None) ->
 
 _USER_COLUMNS = (
     "user_id, username, display_name, role, company_id, is_active, created_at, updated_at, last_login_at,"
-    " all_devices"
+    " all_devices, locked_by_admin"
 )
+
+
+class UserLimitReached(Exception):
+    """The company already has as many active accounts as it is allowed."""
+
+    def __init__(self, limit: int, company_id: int | None = None, active: int | None = None):
+        # Neutral wording: the API turns it into a message for whoever reads it
+        # (security.user_limit_message).
+        super().__init__(f"This organisation has reached its limit of {limit} users.")
+        self.limit = limit
+        self.company_id = company_id
+        # Active accounts now, without the refused one. Above the limit when
+        # the company was already over it.
+        self.active = limit if active is None else active
+
+
+class LimitBelowActiveUsers(Exception):
+    """The new user limit is lower than the company's active accounts."""
+
+    def __init__(self, limit: int, active: int, company_name: str):
+        super().__init__(f"{company_name} has {active} active users; the limit cannot be {limit}.")
+        self.limit = limit
+        self.active = active
+        self.company_name = company_name
+
+
+def _enforce_user_limit(conn, company_id: int | None) -> None:
+    """Raise UserLimitReached if the company now has more active users than allowed.
+
+    Called inside the write transaction, after the insert or update, so the
+    caller's change is rolled back. On PostgreSQL the company row is locked
+    so two admins adding the last seat at once cannot both succeed; SQLite
+    already allows one writer at a time. NO KEY UPDATE, not UPDATE: the
+    insert's foreign-key check already holds KEY SHARE on this row, and FOR
+    UPDATE conflicts with that, so concurrent inserts would deadlock.
+    """
+    if company_id is None:
+        return
+    lock = " FOR NO KEY UPDATE" if using_postgres() else ""
+    row = conn.execute(f"SELECT max_users FROM companies WHERE company_id = ?{lock}", (company_id,)).fetchone()
+    if row is None:
+        return
+    limit = int(row[0] if row[0] is not None else DEFAULT_MAX_USERS)
+    active = int(conn.execute("SELECT COUNT(*) FROM users WHERE company_id = ? AND is_active = 1",
+                              (company_id,)).fetchone()[0])
+    if active > limit:
+        raise UserLimitReached(limit, company_id, active - 1)
 
 
 def _now_iso() -> str:
@@ -1213,6 +1267,7 @@ def create_user(username: str, password_hash: str, role: str, company_id: int | 
                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)""",
             (username, username.casefold(), display_name, password_hash, role, company_id, now, now),
         )
+        _enforce_user_limit(conn, company_id)
         return int(conn.execute(
             "SELECT user_id FROM users WHERE username_key = ?", (username.casefold(),)
         ).fetchone()[0])
@@ -1221,7 +1276,9 @@ def create_user(username: str, password_hash: str, role: str, company_id: int | 
 def get_user_with_hash(username: str) -> dict | None:
     with connection() as conn:
         row = conn.execute(
-            f"SELECT {_USER_COLUMNS}, password_hash FROM users WHERE username_key = ?",
+            f"SELECT {_USER_COLUMNS}, password_hash,"
+            " (SELECT c.is_active FROM companies c WHERE c.company_id = users.company_id) AS company_active"
+            " FROM users WHERE username_key = ?",
             (username.casefold(),),
         ).fetchone()
     return dict(row) if row else None
@@ -1244,20 +1301,38 @@ def list_users(company_id: int | None = None) -> list[dict]:
 
 
 def update_user(user_id: int, **fields) -> bool:
+    """Raises UserLimitReached (and changes nothing) when the change would
+    take a seat in a company that has none left: reactivating an account or
+    moving one into another company."""
     allowed = {"display_name", "password_hash", "role", "company_id", "is_active", "last_login_at",
-               "all_devices"}
+               "all_devices", "locked_by_admin"}
     fields = {k: v for k, v in fields.items() if k in allowed}
     if not fields:
         return False
-    for flag in ("is_active", "all_devices"):
+    for flag in ("is_active", "all_devices", "locked_by_admin"):
         if flag in fields:
             fields[flag] = 1 if fields[flag] else 0
     assignments = ", ".join(f"{name} = ?" for name in fields)
     with transaction() as conn:
+        # Read the old state under the write lock: read before it, a concurrent
+        # change can make the seat check below look unnecessary.
+        if using_postgres():
+            lock = " FOR NO KEY UPDATE"
+        else:
+            conn.execute("BEGIN IMMEDIATE")
+            lock = ""
+        before = conn.execute(f"SELECT company_id, is_active FROM users WHERE user_id = ?{lock}",
+                              (user_id,)).fetchone()
         changed = conn.execute(
             f"UPDATE users SET {assignments}, updated_at = ? WHERE user_id = ?",
             (*fields.values(), _now_iso(), user_id),
         ).rowcount
+        if before is not None:
+            company_id = fields.get("company_id", before[0])
+            active = fields.get("is_active", before[1])
+            takes_seat = active and (not before[1] or company_id != before[0])
+            if takes_seat:
+                _enforce_user_limit(conn, company_id)
     return bool(changed)
 
 
@@ -1280,7 +1355,7 @@ def get_login_session(token_hash: str) -> dict | None:
         row = conn.execute(
             """SELECT s.token_hash, s.user_id, s.created_at, s.last_seen_at, s.expires_at, s.revoked_at,
                       u.username, u.display_name, u.role, u.company_id, u.is_active,
-                      c.name AS company_name, c.dashboards AS company_dashboards
+                      c.is_active AS company_active, c.name AS company_name, c.dashboards AS company_dashboards
                FROM user_sessions s JOIN users u ON u.user_id = s.user_id
                LEFT JOIN companies c ON c.company_id = u.company_id
                WHERE s.token_hash = ?""",
@@ -1350,6 +1425,13 @@ _TELEMETRY_OLDER_THAN = (
 )
 
 
+# The dashboard shows a machine's service switches from its last SettingChangedEvent,
+# however long ago that was.
+_NOT_A_CURRENT_SETTING = (
+    "id NOT IN (SELECT MAX(id) FROM telemetry_events WHERE event_type = 'SettingChangedEvent' GROUP BY device_id)"
+)
+
+
 def purge_old_telemetry(retention_days: int | None = None, *, now: datetime | None = None) -> dict[str, int]:
     """Delete machine time-series older than *retention_days*; returns rows removed per table.
 
@@ -1372,7 +1454,7 @@ def purge_old_telemetry(retention_days: int | None = None, *, now: datetime | No
         # The machine writes its own local time, "dd/mm/yyyy hh:mm:ss AM", which
         # does not sort as text: compare real dates, and never delete a value
         # whose format is not recognised.
-        targets.append(("telemetry_events", _TELEMETRY_OLDER_THAN))
+        targets.append(("telemetry_events", f"{_TELEMETRY_OLDER_THAN} AND {_NOT_A_CURRENT_SETTING}"))
     removed: dict[str, int] = {}
     for table, condition in targets:
         params = (cutoff,) * condition.count("?")
@@ -1530,8 +1612,51 @@ def list_company_devices(company_id: int | None) -> list[dict]:
 
 
 def list_companies() -> list[dict]:
+    """Every company, with active_users: the accounts counted against max_users."""
     with connection() as conn:
-        return [dict(r) for r in conn.execute("SELECT * FROM companies ORDER BY name").fetchall()]
+        return [dict(r) for r in conn.execute(
+            """SELECT c.*, (SELECT COUNT(*) FROM users u
+                            WHERE u.company_id = c.company_id AND u.is_active = 1) AS active_users
+               FROM companies c ORDER BY c.name""").fetchall()]
+
+
+def get_company(company_id: int) -> dict | None:
+    return next((c for c in list_companies() if c["company_id"] == company_id), None)
+
+
+def update_company(company_id: int, *, is_active: bool | None = None, max_users: int | None = None) -> bool:
+    """Suspend or restore a company, or change its user limit (super admin only).
+
+    Raises LimitBelowActiveUsers (and changes nothing) when max_users is lower
+    than the company's active accounts: which ones to deactivate is a person's
+    choice, so it has to happen first.
+    """
+    fields: dict = {}
+    if is_active is not None:
+        fields["is_active"] = 1 if is_active else 0
+    if max_users is not None:
+        fields["max_users"] = int(max_users)
+    if not fields:
+        return get_company(company_id) is not None
+    assignments = ", ".join(f"{name} = ?" for name in fields)
+    with transaction() as conn:
+        if max_users is not None:
+            # Count under the same company lock that adding a user takes
+            # (_enforce_user_limit), so neither can slip past the other.
+            if using_postgres():
+                lock = " FOR NO KEY UPDATE"
+            else:
+                conn.execute("BEGIN IMMEDIATE")
+                lock = ""
+            row = conn.execute(f"SELECT name FROM companies WHERE company_id = ?{lock}", (company_id,)).fetchone()
+            if row is None:
+                return False
+            active = int(conn.execute("SELECT COUNT(*) FROM users WHERE company_id = ? AND is_active = 1",
+                                      (company_id,)).fetchone()[0])
+            if fields["max_users"] < active:
+                raise LimitBelowActiveUsers(fields["max_users"], active, row[0])
+        return conn.execute(f"UPDATE companies SET {assignments} WHERE company_id = ?",
+                            (*fields.values(), company_id)).rowcount > 0
 
 
 def set_company_dashboards(company_id: int, dashboards: str) -> bool:

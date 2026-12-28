@@ -43,6 +43,11 @@ companies = Table(
     # Dashboards its users get: 'main', 'customer' (PGP) or 'both'.
     # NULL until chosen on /admin (see security.company_dashboards).
     Column("dashboards", Text),
+    # Active accounts allowed (company admin included); see db.DEFAULT_MAX_USERS.
+    Column("max_users", Integer, nullable=False, server_default=text("10")),
+    # 0 = suspended by the super admin: none of its users can sign in.
+    # Its machines keep sending data.
+    Column("is_active", Integer, nullable=False, server_default=text("1")),
 )
 
 sites = Table(
@@ -127,6 +132,8 @@ users = Table(
     # Customer viewers/operators: 1 = every machine of the organisation,
     # 0 = only the machines listed in user_devices.
     Column("all_devices", Integer, nullable=False, server_default=text("1")),
+    # 1 = deactivated by the super admin; only the super admin can change it back.
+    Column("locked_by_admin", Integer, nullable=False, server_default=text("0")),
 )
 
 # The machines a customer viewer/operator may use when users.all_devices = 0.

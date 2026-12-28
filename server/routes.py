@@ -61,6 +61,7 @@ from server.rmc_auth import Principal, require_role
 from server.rmc_service import rmc_service
 from server.security import (
     CONTROL_MACHINE,
+    USE_RMC,
     VIEW_MACHINE_DASHBOARD,
     VIEW_MAIN_DASHBOARD,
     current_user,
@@ -80,6 +81,9 @@ _main_dashboard = require_permission(VIEW_MAIN_DASHBOARD)
 # Anything that acts on a machine. Customer admins are scoped to their own
 # company by _device_access; customer viewers never get this permission.
 _control = require_permission(CONTROL_MACHINE)
+# Remote Machine Control only: commands, the control lock and RMC file uploads.
+# Same people as _control, except customers while UFAM_CUSTOMER_RMC=0.
+_rmc = require_permission(USE_RMC)
 
 
 def _device_access(device_id: str, request: Request) -> str:
@@ -708,6 +712,43 @@ def get_state(device_id: str, request: Request):
     return state.get_parameters(device_id)
 
 
+def _clean_services(raw) -> dict | None:
+    """The machine's service switches (UFAMeasy: Settings > Features), or None."""
+    names = ("cloud_sync", "mqtt", "remote_control")
+    if not isinstance(raw, dict) or not all(isinstance(raw.get(name), bool) for name in names):
+        return None
+    changed_at = _parse_iso(raw.get("changed_at"))
+    return {**{name: raw[name] for name in names},
+            "changed_at": changed_at.isoformat() if changed_at else None}
+
+
+def _last_reported_services(device_id: str) -> dict | None:
+    """The switches in the last SettingChangedEvent the server confirmed to the machine."""
+    sql = "SELECT payload FROM telemetry_events WHERE event_type = 'SettingChangedEvent'"
+    params: tuple = ()
+    if db.using_postgres():
+        sql, params = sql + " AND device_id = ?", (device_id,)
+    elif not _local_log_rows(device_id, 1):
+        return None         # local telemetry has no device id: only for its own machine
+    conn = db.get_telemetry_conn()
+    try:
+        row = conn.execute(sql + " ORDER BY id DESC LIMIT 1", params).fetchone()
+    finally:
+        conn.close()
+    payload = row["payload"] if row else None
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    return _clean_services(payload.get("services")) if isinstance(payload, dict) else None
+
+
+def _machine_services(device_id: str) -> dict | None:
+    """Which services are switched on at the machine; None if it never said."""
+    try:
+        return _last_reported_services(device_id)
+    except (LogFetchError, OSError, ValueError, *db.DBError):
+        return None         # the machine's hours must still be shown
+
+
 @router.get("/api/devices/{device_id}/overview", dependencies=[Depends(_machine_dashboard), Depends(_device_access)])
 def get_device_overview(device_id: str, window: str = Query(default="7d")):
     """Return host-local odometer and completed-job metrics for a device view."""
@@ -722,6 +763,7 @@ def get_device_overview(device_id: str, window: str = Query(default="7d")):
         "jobs_run": _count_finished_jobs(
             None if db.using_postgres() else MACHINE_OVERVIEW_TELEMETRY_DB, interval, device_id=device_id,
         ),
+        "services": _machine_services(device_id),
     }
 
 @router.get("/parameter/{name}", dependencies=[Depends(_machine_dashboard)])
@@ -1130,7 +1172,7 @@ def get_rmc_config():
     return {"state_fresh_s": rmc_service.fresh_s}
 
 
-@router.post("/api/devices/{device_id}/commands", dependencies=[Depends(_control), Depends(_device_access)])
+@router.post("/api/devices/{device_id}/commands", dependencies=[Depends(_rmc), Depends(_device_access)])
 def issue_rmc_command(
     device_id: str,
     request: Request,
@@ -1179,7 +1221,7 @@ def list_rmc_commands(device_id: str, limit: int = 50, principal: Principal = De
     return db.list_rmc_commands(device_id, max(1, min(limit, 100)))
 
 
-@router.post("/api/devices/{device_id}/lock", dependencies=[Depends(_control), Depends(_device_access)])
+@router.post("/api/devices/{device_id}/lock", dependencies=[Depends(_rmc), Depends(_device_access)])
 def acquire_rmc_lock(
     device_id: str,
     request: Request,
@@ -1200,7 +1242,7 @@ def acquire_rmc_lock(
     return result
 
 
-@router.delete("/api/devices/{device_id}/lock", dependencies=[Depends(_control), Depends(_device_access)])
+@router.delete("/api/devices/{device_id}/lock", dependencies=[Depends(_rmc), Depends(_device_access)])
 def release_rmc_lock(device_id: str, override: bool = False, client_id: str = Header(..., alias="X-Client-Id"), principal: Principal = Depends(_rmc_principal)):
     require_role(principal, "operator", "admin")
     if override:
@@ -1208,7 +1250,7 @@ def release_rmc_lock(device_id: str, override: bool = False, client_id: str = He
     return rmc_service.release_lock(device_id, principal.name, client_id, admin_override=override)
 
 
-@router.post("/api/devices/{device_id}/lock/request-release", dependencies=[Depends(_control), Depends(_device_access)])
+@router.post("/api/devices/{device_id}/lock/request-release", dependencies=[Depends(_rmc), Depends(_device_access)])
 def request_rmc_lock_release(
     device_id: str,
     operator_name: str = Header(..., alias="X-Operator-Name"),
@@ -1218,7 +1260,7 @@ def request_rmc_lock_release(
     return rmc_service.request_release(device_id, principal.name, operator_name)
 
 
-@router.post("/api/devices/{device_id}/lock/heartbeat", dependencies=[Depends(_control), Depends(_device_access)])
+@router.post("/api/devices/{device_id}/lock/heartbeat", dependencies=[Depends(_rmc), Depends(_device_access)])
 def touch_rmc_lock(
     device_id: str,
     request: Request,
@@ -1244,7 +1286,7 @@ def get_rmc_lock(device_id: str, principal: Principal = Depends(_rmc_principal))
 # RMC Server File Registry & Transfer Endpoints (Phase 6A)
 # ---------------------------------------------------------------------------
 
-@router.post("/api/rmc/files", dependencies=[Depends(_control)])
+@router.post("/api/rmc/files", dependencies=[Depends(_rmc)])
 async def upload_rmc_file(
     request: Request,
     response: Response,
@@ -1259,7 +1301,7 @@ async def upload_rmc_file(
     return result
 
 
-@router.get("/api/rmc/files", dependencies=[Depends(_control)])
+@router.get("/api/rmc/files", dependencies=[Depends(_rmc)])
 def list_rmc_files(request: Request, principal: Principal = Depends(_rmc_principal)):
     user = current_user(request)
     if user.is_internal:
@@ -1276,7 +1318,7 @@ def _visible_rmc_file(file_id: str, request: Request) -> dict | None:
     return record if user.company_id is not None and record["company_id"] == user.company_id else None
 
 
-@router.delete("/api/rmc/files/{file_id}", dependencies=[Depends(_control)])
+@router.delete("/api/rmc/files/{file_id}", dependencies=[Depends(_rmc)])
 def delete_rmc_file(file_id: str, request: Request, principal: Principal = Depends(_rmc_principal)):
     require_role(principal, "operator", "admin")
     file_record = _visible_rmc_file(file_id, request)

@@ -5,14 +5,31 @@
 const $ = (id) => document.getElementById(id);
 const ROLE_LABELS = { customer_viewer: "Viewer", customer_operator: "Operator", customer_admin: "Admin" };
 let users = [];
+// /api/org: seats used and allowed, and who to contact (the provider).
+let org = { active_users: 0, max_users: 10, provider: "your provider" };
 let machines = [];
 
+let bannerTimer = null;
+// One message at a time. Errors stay longer than successes, and every message
+// can be closed; the banner sits under the top bar so it is seen when scrolled.
 function banner(message, isError = false) {
   const node = $("banner");
-  node.textContent = message;
+  node.replaceChildren(document.createTextNode(message));
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "banner-close";
+  close.setAttribute("aria-label", "Close message");
+  close.textContent = "✕";
+  close.addEventListener("click", hideBanner);
+  node.append(close);
   node.classList.toggle("is-error", isError);
   node.hidden = false;
-  if (!isError) setTimeout(() => { node.hidden = true; }, 6000);
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(hideBanner, isError ? 10000 : 6000);
+}
+function hideBanner() {
+  clearTimeout(bannerTimer);
+  $("banner").hidden = true;
 }
 
 async function api(path, options = {}) {
@@ -52,11 +69,12 @@ function pill(text, kind) {
   td.append(span);
   return td;
 }
-function linkButton(text, onClick) {
+function linkButton(text, onClick, tip) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "link";
   button.textContent = text;
+  if (tip) button.dataset.tip = tip;
   button.addEventListener("click", onClick);
   return button;
 }
@@ -100,6 +118,7 @@ function buildMachinePicker(fieldset, allDevices, selected) {
     label.className = "check";
     const box = document.createElement("input");
     box.type = "checkbox";
+    box.name = `${name}_machine`;
     box.value = m.device_id;
     box.checked = selected.includes(m.device_id);
     label.append(box, document.createTextNode(`${m.name}${m.enabled ? "" : " (disabled)"}`));
@@ -131,14 +150,21 @@ function renderUsers() {
     tr.append(cell(ROLE_LABELS[u.role] || u.role));
     const isMember = u.role !== "customer_admin";
     tr.append(cell(!isMember || u.all_devices ? "All" : u.device_ids.map(machineName).join(", ") || "None"));
-    tr.append(u.is_active ? pill("yes", "active") : pill("no", "none"));
+    tr.append(u.is_active ? pill("yes", "active")
+      : pill(u.locked_by_admin ? "no 🔒" : "no", "none"));
     tr.append(cell(fmtDate(u.last_login_at)));
     const actions = document.createElement("td");
-    if (isMember) {
+    if (isMember && u.locked_by_admin) {
+      // The provider's decision is final; the server refuses any change too.
+      actions.textContent = `Disabled by ${org.provider}`;
+      actions.className = "hint";
+    } else if (isMember) {
       actions.append(
-        linkButton("Edit", () => editUser(u)),
-        linkButton("Reset password", () => resetPassword(u)),
-        linkButton(u.is_active ? "Disable" : "Enable", () => setActive(u, !u.is_active)),
+        linkButton("Edit", () => editUser(u), "Change the role, display name or machines."),
+        linkButton("Reset password", () => resetPassword(u),
+          "Set a new password. The user is logged out on all devices."),
+        linkButton(u.is_active ? "Disable" : "Enable", () => setActive(u, !u.is_active),
+          u.is_active ? "Log the user out and block their access. The account is kept." : "Allow the user to log in again."),
       );
     } else {
       actions.textContent = "Managed by your provider";
@@ -197,12 +223,18 @@ $("pwForm").addEventListener("submit", async (event) => {
   try {
     await api(`/users/${pwTarget.user_id}`, { method: "PATCH", body: JSON.stringify({ password }) });
     $("pwDialog").close();
-    banner(`Password changed for ${pwTarget.username}. Give it to them now — it cannot be shown again.`);
+    banner(`Password changed for ${pwTarget.username}. Give it to them now; it cannot be viewed later.`);
   } catch (err) { banner(err.message, true); }
 });
 
 const userForm = $("userForm");
 $("addUserBtn").addEventListener("click", () => {
+  if (seatsFull()) {
+    // Say why instead of opening a form the server would refuse.
+    banner(limitMessage(), true);
+    return;
+  }
+  hideBanner();
   userForm.hidden = !userForm.hidden;
   if (!userForm.hidden) {
     buildMachinePicker($("userMachines"), true, []);
@@ -223,7 +255,7 @@ userForm.addEventListener("submit", async (event) => {
       ...readMachinePicker($("userMachines")),
     };
     await api("/users", { method: "POST", body: JSON.stringify(body) });
-    banner(`${body.username} created. Give them the username and password now — the password cannot be shown again.`);
+    banner(`${body.username} created. Give them the username and password now; the password cannot be viewed later.`);
     userForm.reset();
     userForm.hidden = true;
     await load();
@@ -244,7 +276,9 @@ function renderMachines() {
     tr.append(cell(m.last_seen ? fmtDate(m.last_seen) : "Waiting for first connection"));
     const actions = document.createElement("td");
     if (m.owned) {
-      actions.append(linkButton(m.enabled ? "Disable" : "Enable", () => setMachineEnabled(m, !m.enabled)));
+      actions.append(linkButton(m.enabled ? "Disable" : "Enable", () => setMachineEnabled(m, !m.enabled),
+        m.enabled ? "Hide this machine from your operators and viewers. It keeps recording."
+          : "Show this machine to your operators and viewers again."));
     } else {
       actions.textContent = "Shared with you";
       actions.className = "hint";
@@ -266,8 +300,29 @@ async function setMachineEnabled(machine, enabled) {
 }
 
 // --------------------------------------------------------------- bootstrap
+const seatsFull = () => (org.active_users ?? 0) >= (org.max_users ?? 10);
+const seatsOver = () => Math.max(0, (org.active_users ?? 0) - (org.max_users ?? 10));
+const countUsers = (n, kind = "") => `${n} ${kind}user${n === 1 ? "" : "s"}`;
+function limitMessage() {
+  const over = seatsOver();
+  const state = over ? `has ${countUsers(org.active_users, "active ")}, over its limit of ${org.max_users}`
+    : `has reached its limit of ${countUsers(org.max_users)}`;
+  // With a limit of 1 the only seat is this admin's own: nothing to disable.
+  const free = org.max_users === 1 ? "" : `, or disable ${over ? countUsers(over + 1) : "a user"} first`;
+  return `Your organisation ${state}. Contact ${org.provider} to raise it${free}.`;
+}
+
+function renderSeats() {
+  const node = $("seatCount");
+  node.textContent = `${org.active_users ?? 0} / ${org.max_users ?? 10} users`
+    + (seatsOver() ? ` — ${seatsOver()} over the limit` : seatsFull() ? " — limit reached" : "");
+  node.dataset.tip = "Active users compared with the maximum allowed. Your own account is counted; disabled users are not.";
+  node.classList.toggle("is-full", seatsFull());
+}
+
 async function load() {
-  [users, machines] = await Promise.all([api("/users"), api("/machines")]);
+  [users, machines, org] = await Promise.all([api("/users"), api("/machines"), api("")]);
+  renderSeats();
   renderUsers();
   renderMachines();
 }
