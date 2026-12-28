@@ -90,6 +90,9 @@ def _member(actor: CurrentUser, user_id: int) -> dict:
         # Admin accounts are created and reset by the provider; one's own
         # password is changed under /api/me/password.
         raise HTTPException(status_code=403, detail="Only your provider can change an admin account")
+    if user.get("locked_by_admin"):
+        # Disabled by the super admin: that decision is final for the org admin.
+        raise HTTPException(status_code=403, detail=security.locked_by_admin_detail())
     return user
 
 
@@ -102,9 +105,14 @@ def _with_devices(user: dict) -> dict:
 # ------------------------------------------------------------------- overview
 @router.get("/api/org")
 def organisation(actor: CurrentUser = Depends(_org_admin)):
-    company = next((c for c in db.list_companies() if c["company_id"] == actor.company_id), None)
-    return {"company_id": actor.company_id, "name": company["name"] if company else None,
-            "roles": list(ORG_MEMBER_ROLES)}
+    company = db.get_company(actor.company_id) or {}
+    return {"company_id": actor.company_id, "name": company.get("name"),
+            "roles": list(ORG_MEMBER_ROLES),
+            # Seats: active accounts (this admin included) against the limit.
+            "max_users": company.get("max_users", db.DEFAULT_MAX_USERS),
+            "active_users": company.get("active_users", 0),
+            # Who to contact about the limit or a disabled account.
+            "provider": security.provider_name()}
 
 
 # ---------------------------------------------------------------------- users
@@ -122,8 +130,12 @@ def create_member(body: NewMember, request: Request, actor: CurrentUser = Depend
     devices = [] if body.all_devices else _check_devices(actor, body.device_ids)
     if db.get_user_with_hash(username):
         raise HTTPException(status_code=409, detail="Username already exists")
-    user_id = db.create_user(username, security.hash_password(body.password), body.role,
-                             actor.company_id, (body.display_name or "").strip() or None)
+    try:
+        user_id = db.create_user(username, security.hash_password(body.password), body.role,
+                                 actor.company_id, (body.display_name or "").strip() or None)
+    except db.UserLimitReached as exc:
+        raise HTTPException(status_code=409,
+                                detail=security.user_limit_message(exc, for_provider=False)) from None
     db.set_user_devices(user_id, body.all_devices, devices)
     db.add_audit("org_user_created", user_id=actor.user_id, username=actor.username, target=username,
                  detail={"role": body.role, "company_id": actor.company_id,
@@ -147,7 +159,6 @@ def change_member(user_id: int, body: MemberChange, request: Request, actor: Cur
         if device_ids is None:
             device_ids = db.user_device_ids(user_id)
         devices = [] if all_devices else _check_devices(actor, device_ids)
-        db.set_user_devices(user_id, all_devices, devices)
     password = changes.pop("password", None)
     fields = {k: v for k, v in changes.items() if v is not None or k == "display_name"}
     if "display_name" in fields:
@@ -155,7 +166,15 @@ def change_member(user_id: int, body: MemberChange, request: Request, actor: Cur
     if password:
         fields["password_hash"] = security.hash_password(password)
     if fields:
-        db.update_user(user_id, **fields)
+        # Before the machine list: a reactivation refused for lack of seats
+        # must leave the account exactly as it was.
+        try:
+            db.update_user(user_id, **fields)
+        except db.UserLimitReached as exc:
+            raise HTTPException(status_code=409,
+                                detail=security.user_limit_message(exc, for_provider=False)) from None
+    if access_changed:
+        db.set_user_devices(user_id, all_devices, devices)
     # A new password, a new role or a disabled account ends the user's sessions.
     # A changed machine list does not need to: it is read on every request.
     if password or fields.get("is_active") is False or fields.get("role", target["role"]) != target["role"]:

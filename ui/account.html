@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>UFAMeasy — My password</title>
-<link rel="stylesheet" href="/admin-assets/admin.css?v=3">
+<link rel="stylesheet" href="/admin-assets/admin.css?v=8">
 </head>
 <body>
 <header class="topbar">
@@ -21,16 +21,16 @@
       </label>
       <label>New password
         <input name="next" type="password" required minlength="10" maxlength="256" autocomplete="new-password">
-        <small>At least 10 characters. Use it to log in and to unlock machine control.</small>
+        <small>At least 10 characters, and different from the current one. Also used to unlock machine controls.</small>
       </label>
-      <label>New password again
+      <label>Confirm new password
         <input name="again" type="password" required minlength="10" maxlength="256" autocomplete="new-password">
       </label>
       <div class="actions"><button type="submit" class="primary">Change password</button></div>
     </form>
   </div>
-  <p class="hint">Your other logged-in browsers and devices are logged out. This one stays logged in.</p>
+  <p class="hint">Changing your password logs you out on all other browsers and devices. You stay logged in here.</p>
 </main>
-<script src="/admin-assets/account.js"></script>
+<script src="/admin-assets/account.js?v=2"></script>
 </body>
 </html>

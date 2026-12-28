@@ -51,6 +51,10 @@ VIEW_MAIN_DASHBOARD = "view_main_dashboard"
 # machines by the device-scope check in server/routes.py.
 VIEW_MACHINE_DASHBOARD = "view_machine_dashboard"
 CONTROL_MACHINE = "control_machine"
+# Remote Machine Control (Control Panel: commands, control lock, file uploads).
+# Granted with CONTROL_MACHINE; UFAM_CUSTOMER_RMC=0 takes it from customer roles
+# only. CONTROL_MACHINE itself (logs, deleting a job, landing page) is unchanged.
+USE_RMC = "use_rmc"
 VIEW_CUSTOMER_DASHBOARD = "view_customer_dashboard"
 MANAGE_USERS = "manage_users"                  # any user, any company
 MANAGE_COMPANY_USERS = "manage_company_users"  # viewers/operators of one's own company
@@ -82,6 +86,60 @@ _RMC_ROLE = {
     CUSTOMER_ADMIN: "admin",
     CUSTOMER_OPERATOR: "operator",
 }
+
+def customer_rmc_enabled() -> bool:
+    """UFAM_CUSTOMER_RMC=0 hides and refuses Remote Machine Control for customers.
+
+    Anything else, or unset, keeps it as before. Staff always keep it. Read on
+    every check, so a changed .env takes effect on the next server start.
+    """
+    return os.getenv("UFAM_CUSTOMER_RMC", "1").strip() != "0"
+
+
+def provider_name() -> str:
+    """The company that runs this server and its customers (UFAM_PROVIDER_NAME).
+
+    Not the software's name: customers are told to contact a company.
+    """
+    return os.getenv("UFAM_PROVIDER_NAME", "").strip() or "Unnati 5D"
+
+
+def locked_by_admin_detail() -> str:
+    """Shown when a company admin tries to change an account the super admin disabled."""
+    return f"This account was disabled by {provider_name()}. Only {provider_name()} can change it."
+
+
+def _users(count: int, kind: str = "") -> str:
+    return f"{count} {kind}user" + ("" if count == 1 else "s")
+
+
+def user_limit_message(exc: "db.UserLimitReached", *, for_provider: bool) -> str:
+    """The user-limit error, worded for the person who hit it."""
+    users = _users(exc.limit)
+    if exc.active > exc.limit:
+        # Already over (e.g. a limit set before it was checked against the
+        # count): deactivating one account would not be enough.
+        state = f"has {_users(exc.active, 'active ')}, over its limit of {exc.limit}"
+        free = f"deactivate {_users(exc.active - exc.limit + 1)} first"
+    else:
+        state = f"has reached its limit of {users}"
+        free = "deactivate a user first"
+    if for_provider:
+        company = db.get_company(exc.company_id) if exc.company_id is not None else None
+        name = company["name"] if company else "This organisation"
+        return f"{name} {state}. Raise it under Organisations → Users / limit, or {free}."
+    if exc.limit == 1:
+        # The only seat is the admin's own, which they cannot give up.
+        return f"Your organisation {state}. Contact {provider_name()} to raise it."
+    return f"Your organisation {state}. Contact {provider_name()} to raise it, or {free}."
+
+
+def limit_too_low_message(exc: "db.LimitBelowActiveUsers") -> str:
+    """Shown to the super admin who set a limit below the current users."""
+    return (f"Cannot set the limit to {exc.limit}: {exc.company_name} already has {_users(exc.active, 'active ')}. "
+            f"Deactivate {_users(exc.active - exc.limit)} in the Users tab first, "
+            f"then set the limit to {exc.limit}.")
+
 
 MIN_PASSWORD_LENGTH = 10
 # Machine passwords are generated, never typed by a person, so they can be long.
@@ -115,9 +173,9 @@ def validate_role(role: str, company_id: int | None) -> None:
     if role not in ROLES:
         raise ValueError(f"Unknown role {role!r}; use one of {', '.join(ROLES)}")
     if role in CUSTOMER_ROLES and company_id is None:
-        raise ValueError("Customer roles need a company")
+        raise ValueError("Select an organisation for this role")
     if role in INTERNAL_ROLES and company_id is not None:
-        raise ValueError("Internal roles (super_admin, operator) are not tied to a company")
+        raise ValueError("Super admins and staff operators do not belong to an organisation")
 
 
 # ---------------------------------------------------------------------------
@@ -168,9 +226,11 @@ class CurrentUser:
     @property
     def permissions(self) -> frozenset[str]:
         granted = PERMISSIONS.get(self.role, frozenset())
-        if self.role in INTERNAL_ROLES:
-            return granted
-        return granted - _WITHOUT.get(self.dashboards, frozenset())
+        if self.role not in INTERNAL_ROLES:
+            granted = granted - _WITHOUT.get(self.dashboards, frozenset())
+        if CONTROL_MACHINE in granted and (self.role in INTERNAL_ROLES or customer_rmc_enabled()):
+            granted = granted | {USE_RMC}
+        return granted
 
     def has(self, permission: str) -> bool:
         return permission in self.permissions
@@ -181,6 +241,8 @@ class CurrentUser:
 
     @property
     def rmc_role(self) -> str:
+        if USE_RMC not in self.permissions:
+            return "viewer"
         return _RMC_ROLE.get(self.role, "viewer")
 
     def allowed_device_ids(self) -> list[str] | None:
@@ -343,8 +405,12 @@ def clear_session_cache() -> None:
         _session_cache.clear()
 
 
-def authenticate_token(token: str | None) -> CurrentUser | None:
-    """Resolve a session cookie to its user, or None when invalid/expired/revoked."""
+def authenticate_token(token: str | None, *, touch: bool = True) -> CurrentUser | None:
+    """Resolve a session cookie to its user, or None when invalid/expired/revoked.
+
+    touch=False only checks: it does not count as activity, so a background
+    recheck of an open live feed never keeps an idle session alive.
+    """
     if not token or len(token) > 200:
         return None
     token_hash = _token_hash(token)
@@ -360,6 +426,7 @@ def authenticate_token(token: str | None) -> CurrentUser | None:
         row is None
         or row.get("revoked_at")
         or not row.get("is_active")
+        or row.get("company_active") == 0  # company suspended by the super admin
         or (expires := _parse(row.get("expires_at"))) is None
         or expires <= now
         or (created := _parse(row.get("created_at"))) is None
@@ -370,7 +437,7 @@ def authenticate_token(token: str | None) -> CurrentUser | None:
         return None
 
     last_seen = _parse(row.get("last_seen_at"))
-    if last_seen is None or (now - last_seen).total_seconds() > _TOUCH_EVERY_S:
+    if touch and (last_seen is None or (now - last_seen).total_seconds() > _TOUCH_EVERY_S):
         # Sliding idle timeout, written at most once a minute per session.
         db.touch_login_session(token_hash, now.isoformat(),
                                (now + timedelta(seconds=session_idle_seconds())).isoformat())

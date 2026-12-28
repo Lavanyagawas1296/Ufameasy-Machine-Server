@@ -136,8 +136,11 @@ def _cmd_create_user(args) -> int:
         raise SystemExit(str(exc))
     if db.get_user_with_hash(args.username):
         raise SystemExit(f"User {args.username!r} already exists.")
-    user_id = db.create_user(args.username, security.hash_password(_ask_password()), args.role,
-                             company_id, args.display_name)
+    try:
+        user_id = db.create_user(args.username, security.hash_password(_ask_password()), args.role,
+                                 company_id, args.display_name)
+    except db.UserLimitReached as exc:
+        raise SystemExit(security.user_limit_message(exc, for_provider=True))
     db.add_audit("user_created", username="cli", target=args.username,
                  detail={"role": args.role, "company_id": company_id})
     print(f"Created {args.role} {args.username!r} (id {user_id}).")
@@ -166,7 +169,12 @@ def _set_active(args, active: bool) -> int:
     from server import security
 
     user = _find_user(args.username)
-    db.update_user(user["user_id"], is_active=active)
+    # The CLI acts as the super admin: deactivating locks the account against
+    # the company admin, activating unlocks it.
+    try:
+        db.update_user(user["user_id"], is_active=active, locked_by_admin=not active)
+    except db.UserLimitReached as exc:
+        raise SystemExit(security.user_limit_message(exc, for_provider=True))
     if not active:
         security.forget_user_sessions(user["user_id"])
     db.add_audit("user_changed", username="cli", target=user["username"], detail={"is_active": active})

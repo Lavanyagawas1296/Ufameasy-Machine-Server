@@ -20,3 +20,6 @@ _file_values = dotenv_values(_env_file) if _env_file.is_file() else {}
 os.environ.setdefault("TEST_DATABASE_URL", (_file_values.get("TEST_DATABASE_URL") or "").strip())
 os.environ["DATABASE_URL"] = ""
 os.environ["CUSTOMER_MODE"] = "0"
+# The suite tests the default (customer RMC on), whatever .env says; the
+# switch's own tests turn it off themselves.
+os.environ["UFAM_CUSTOMER_RMC"] = "1"

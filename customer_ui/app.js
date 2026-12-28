@@ -2,7 +2,9 @@
 
 // ---------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
-const DEVICE_STORAGE_KEY = "ufameasy.customer.device";
+// The same key as the machine dashboard (ui/index.html), so the machine picked
+// in one dashboard is also the one shown in the other.
+const DEVICE_STORAGE_KEY = "ufameasy_selected_device";
 // The machine this page is showing: the ?device_id= in the URL, else the one
 // picked last time. The server still checks it belongs to this account, so a
 // stale value simply 404s and we fall back to the account's first machine.
@@ -31,8 +33,10 @@ fetch("api/me", { credentials: "same-origin" })
 
 // ------------------------------------------------------------ machine picker
 async function initMachinePicker() {
-  const select = $("machineSelect");
-  if (!select) return;
+  // One dropdown in the laptop header, one in the phone/tablet header; CSS shows one.
+  const pickers = [["machineSelect", "machineName"], ["mobileMachineSelect", "mobileMachineName"]]
+    .map(([select, name]) => [$(select), $(name)]).filter(([select]) => select);
+  if (!pickers.length) return;
   let data;
   try {
     const res = await fetch(api("machines"), { credentials: "same-origin" });
@@ -55,29 +59,27 @@ async function initMachinePicker() {
     try { localStorage.setItem(DEVICE_STORAGE_KEY, selected); } catch { /* private mode */ }
   }
   const current = machines.find((m) => m.device_id === selected);
-  if (current) {
-    setText("machineName", current.name);
-    const mobile = $("mobileMachineName");
-    if (mobile) mobile.textContent = current.name;
-  }
+  if (current) for (const [, name] of pickers) name.textContent = current.name;
   // One machine needs no picker: the name alone is clearer.
   if (machines.length < 2) return;
-  clear(select);
-  for (const m of machines) {
-    const label = m.status === "provisioned" ? `${m.name} (waiting)` : m.name;
-    select.append(el("option", { value: m.device_id, text: label }));
+  for (const [select, name] of pickers) {
+    clear(select);
+    for (const m of machines) {
+      const label = m.status === "provisioned" ? `${m.name} (waiting)` : m.name;
+      select.append(el("option", { value: m.device_id, text: label }));
+    }
+    select.value = selected || machines[0].device_id;
+    select.hidden = false;
+    name.hidden = true;
+    select.addEventListener("change", () => {
+      const next = select.value;
+      try { localStorage.setItem(DEVICE_STORAGE_KEY, next); } catch { /* private mode */ }
+      // Reload with the machine in the URL so every panel refetches for it.
+      const params = new URLSearchParams(location.search);
+      params.set("device_id", next);
+      location.search = params.toString();
+    });
   }
-  select.value = selected || machines[0].device_id;
-  select.hidden = false;
-  $("machineName").hidden = true;
-  select.addEventListener("change", () => {
-    const next = select.value;
-    try { localStorage.setItem(DEVICE_STORAGE_KEY, next); } catch { /* private mode */ }
-    // Reload with the machine in the URL so every panel refetches for it.
-    const params = new URLSearchParams(location.search);
-    params.set("device_id", next);
-    location.search = params.toString();
-  });
 }
 const TZ = "Asia/Kolkata";
 const MAX_RUN_ROWS = 15;          // on-screen job history collapses after 15 runs until "Show all runs" is clicked
@@ -307,6 +309,7 @@ function renderReport(d) {
   const generated = new Date(d.generated_at);
   const machineName = d.machine_label || d.machine_name || "Machine 01";
   setText("machineName", machineName);
+  setText("mobileMachineName", machineName);
   setText("freshness", `Last updated ${fmtTime.format(generated)} IST`);
   setText("printMachine", machineName);
   setText("printPeriod", fmtPeriod(d.period));
@@ -553,7 +556,7 @@ function renderTimelineBars(box, d) {
   const shiftSeconds = ((eh * 60 + em) - (sh * 60 + sm)) * 60;
   const columns = `repeat(${d.days.length}, minmax(0, 1fr))`;
   const plot = el("div", { class: "bars-plot" });
-  const labels = el("div", { class: "bars-labels", "aria-hidden": "true" });
+  const labels = el("div", { class: `bars-labels${d.days.length <= 31 ? " is-daily" : ""}`, "aria-hidden": "true" });
   const months = el("div", { class: "bars-months", "aria-hidden": "true" });
   plot.style.gridTemplateColumns = labels.style.gridTemplateColumns = months.style.gridTemplateColumns = columns;
   const names = barLabels(d.days);
@@ -800,6 +803,7 @@ function route() {
     if (on) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   });
   document.title = page === "logs" ? "Logs" : "Usage report";
+  setText("mobilePageTitle", document.title);
   if (page === "logs") { clearTimeout(R.timer); loadLogs(); } else loadReport();
 }
 
@@ -857,7 +861,12 @@ function scheduleReconnect() {
 function connectLive() {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   try {
-    const socket = new WebSocket(`${scheme}://${location.host}/ws${location.search}`);
+    // Name the machine even when it came from storage: without it the server
+    // would send the live status of the account's default machine.
+    const params = new URLSearchParams(location.search);
+    if (deviceParam) params.set("device_id", deviceParam);
+    const query = params.toString();
+    const socket = new WebSocket(`${scheme}://${location.host}/ws${query ? "?" + query : ""}`);
     socket.onopen = () => {
       wsBackoffMs = 2000;
       if (wsReconnect) { wsReconnect = false; refreshOverviewOnce(); }

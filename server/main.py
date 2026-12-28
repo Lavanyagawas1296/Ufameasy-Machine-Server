@@ -245,14 +245,32 @@ manager.broadcast = _role_aware_broadcast
 COMPANY_DEVICES_REFRESH_S = 10
 
 
+async def close_signed_out_sockets() -> None:
+    """Close live feeds whose login no longer holds.
+
+    /ws checks the login once, when it connects. Without this a user who signed
+    out, was deactivated or had a password reset, or whose company was
+    suspended, would keep receiving live machine data until they disconnect.
+    """
+    for ws, meta in list(manager.meta.items()):
+        try:
+            if await asyncio.to_thread(security.authenticate_token, meta.get("token"), touch=False) is not None:
+                continue
+            await manager.disconnect(ws)
+            await ws.close(code=1008)
+        except Exception:
+            logger.debug("Could not close a signed-out live feed", exc_info=True)
+
+
 async def _refresh_company_devices() -> None:
-    """Keep open customer connections in step with machine assignment changes.
+    """Keep open connections in step with logins and machine assignment changes.
 
     Per user, not per company: an organisation's admin can narrow or widen what
     each of its viewers and operators may see, and disable machines.
     """
     while True:
         await asyncio.sleep(COMPANY_DEVICES_REFRESH_S)
+        await close_signed_out_sockets()
         for _ws, meta in manager.company_connections():
             try:
                 account = meta.get("account")
@@ -514,11 +532,14 @@ def login(credentials: LoginRequest, request: Request):
         )
     account = server_db.get_user_with_hash(username)
     valid = security.verify_password(account["password_hash"] if account else None, credentials.password)
-    if not valid or not account or not account.get("is_active"):
+    # A suspended company's users cannot sign in (its machines keep reporting).
+    company_suspended = bool(account) and account.get("company_active") == 0
+    if not valid or not account or not account.get("is_active") or company_suspended:
         retry_after = failed_control_unlock_retry_after(username_key, client_ip, window_seconds=600)
         logger.warning("Failed login attempt for username=%r ip=%s", username, client_ip)
         server_db.add_audit("login_failed", username=username[:100], client_ip=client_ip,
-                            detail="inactive account" if valid and account else None)
+                            detail=("company suspended" if company_suspended else "inactive account")
+                            if valid and account else None)
         if retry_after is not None:
             # Distinct from a wrong password: otherwise the right password also
             # reads as "invalid" and nobody can tell they are locked out.
@@ -591,7 +612,7 @@ def _control_unlock_password_ok(user: CurrentUser, password: str) -> bool:
 def unlock_control(
     credentials: ControlUnlockRequest,
     request: Request,
-    user: CurrentUser = Depends(security.require_permission(security.CONTROL_MACHINE)),
+    user: CurrentUser = Depends(security.require_permission(security.USE_RMC)),
 ):
     username = user.username
     client_ip = _client_ip(request)
@@ -668,7 +689,8 @@ async def websocket_endpoint(websocket: WebSocket):
     from server.mqtt_client import active_sessions_snapshot
     from server.db import get_session_by_id
     import json, asyncio
-    user = await asyncio.to_thread(security.authenticate_token, websocket.cookies.get(AUTH_COOKIE_NAME))
+    token = websocket.cookies.get(AUTH_COOKIE_NAME)
+    user = await asyncio.to_thread(security.authenticate_token, token)
     if user is None or not _websocket_origin_allowed(websocket):
         await websocket.close(code=1008)
         return
@@ -697,6 +719,8 @@ async def websocket_endpoint(websocket: WebSocket):
     else:
         customer_device = None
         meta = {"user": user.username, "internal": True}
+    # Kept so close_signed_out_sockets can recheck the login while connected.
+    meta["token"] = token
     await manager.connect(websocket, meta)
     await asyncio.sleep(0.1)
     try:

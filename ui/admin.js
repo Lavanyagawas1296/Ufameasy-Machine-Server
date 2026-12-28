@@ -5,24 +5,53 @@ let companies = [];
 let devices = [];
 let users = [];
 
+const ROLE_LABELS = {
+  super_admin: "Super admin", operator: "Staff operator", customer_admin: "Organisation admin",
+  customer_operator: "Operator", customer_viewer: "Viewer",
+};
+
+let bannerTimer = null;
+// One message at a time. Errors stay longer than successes, and every message
+// can be closed; the banner sits under the top bar so it is seen when scrolled.
 function banner(message, isError = false) {
   const node = $("banner");
-  node.textContent = message;
+  node.replaceChildren(document.createTextNode(message));
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "banner-close";
+  close.setAttribute("aria-label", "Close message");
+  close.textContent = "✕";
+  close.addEventListener("click", hideBanner);
+  node.append(close);
   node.classList.toggle("is-error", isError);
   node.hidden = false;
-  if (!isError) setTimeout(() => { node.hidden = true; }, 6000);
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(hideBanner, isError ? 10000 : 6000);
+}
+function hideBanner() {
+  clearTimeout(bannerTimer);
+  $("banner").hidden = true;
 }
 
 async function api(path, options = {}) {
-  const res = await fetch(`/api/admin${path}`, {
-    credentials: "same-origin",
-    headers: options.body ? { "Content-Type": "application/json" } : undefined,
-    ...options,
-  });
+  let res;
+  try {
+    res = await fetch(`/api/admin${path}`, {
+      credentials: "same-origin",
+      headers: options.body ? { "Content-Type": "application/json" } : undefined,
+      ...options,
+    });
+  } catch { throw new Error("Could not reach the server. Check your connection and try again."); }
   if (res.status === 401) { location.href = "/login"; throw new Error("unauthenticated"); }
   const text = await res.text();
-  const body = text ? JSON.parse(text) : null;
-  if (!res.ok) throw new Error((body && body.detail) || `HTTP ${res.status}`);
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch { /* a proxy or crash page, not JSON */ }
+  if (!res.ok) {
+    const detail = body && body.detail;
+    // Validation errors arrive as a list.
+    throw new Error(Array.isArray(detail) ? detail.map((d) => d.msg).join("; ")
+      : detail || `The server could not do that (HTTP ${res.status}). Try again in a moment.`);
+  }
   return body;
 }
 
@@ -93,6 +122,10 @@ function renderMachines() {
     edit.className = "link";
     edit.textContent = "Rename / move";
     edit.addEventListener("click", () => editMachine(d));
+    edit.dataset.tip = "Change the machine's name, organisation or site.";
+    rotate.dataset.tip = "Issue a new password. The current one stops working immediately.";
+    suspend.dataset.tip = enabled ? "Stop accepting data from this machine. Its history is kept."
+      : "Accept data from this machine again.";
     actions.append(edit, rotate, suspend);
     tr.append(actions);
     tbody.append(tr);
@@ -102,17 +135,46 @@ function renderMachines() {
 function renderCompanies() {
   const tbody = $("companyRows");
   tbody.replaceChildren();
-  if (!companies.length) { emptyRow(tbody, 5, "No organisations yet."); return; }
+  if (!companies.length) { emptyRow(tbody, 6, "No organisations yet."); return; }
   for (const c of companies) {
     const tr = document.createElement("tr");
     tr.append(cell(c.name));
     tr.append(cell(String(devices.filter((d) => d.company_id === c.company_id).length)));
-    tr.append(cell(String(users.filter((u) => u.company_id === c.company_id).length)));
+    // Seats: active accounts (company admin included) against the limit.
+    const seats = cell(`${c.active_users ?? 0} / ${c.max_users ?? 10} `);
+    const over = (c.active_users ?? 0) - (c.max_users ?? 10);
+    if (over > 0) {
+      const warning = document.createElement("span");
+      warning.className = "pill pill-over";
+      warning.textContent = `${over} over`;
+      warning.dataset.tip = `Raise the limit, or deactivate ${countUsers(over)}. Until then no user can be added.`;
+      seats.append(warning);
+    }
+    const limit = document.createElement("button");
+    limit.type = "button";
+    limit.className = "link";
+    limit.textContent = "Change";
+    limit.dataset.tip = "Set the maximum number of active users. It cannot be lower than the current number.";
+    limit.addEventListener("click", () => setCompanyLimit(c));
+    seats.append(limit);
+    tr.append(seats);
+    const active = c.is_active !== 0;
+    const status = pill(active ? "active" : "suspended", active ? "active" : "none");
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "link";
+    toggle.textContent = active ? "Suspend" : "Restore";
+    toggle.dataset.tip = active ? "Log out all users of this organisation and block their access. Its machines keep sending data."
+      : "Allow this organisation's users to log in again.";
+    toggle.addEventListener("click", () => setCompanyActive(c, !active));
+    status.append(toggle);
+    tr.append(status);
     tr.append(cell(fmtDate(c.created_at)));
     // Which dashboards this organisation's users get. Applies immediately.
     const td = document.createElement("td");
     const select = document.createElement("select");
     select.className = "dash-select";
+    select.name = `dashboards_${c.company_id}`;
     select.setAttribute("aria-label", `Dashboards for ${c.name}`);
     for (const [value, label] of DASHBOARD_OPTIONS) select.append(new Option(label, value));
     select.value = c.dashboards || "main";
@@ -134,6 +196,44 @@ const DASHBOARD_CONFIRM = {
   both: "gets both dashboards.",
 };
 
+async function changeCompany(company, changes, done) {
+  try {
+    await api(`/companies/${company.company_id}`, { method: "PATCH", body: JSON.stringify(changes) });
+    banner(done);
+    await load();
+  } catch (err) { banner(String(err.message), true); }
+}
+
+const countUsers = (n) => `${n} user${n === 1 ? "" : "s"}`;
+
+function setCompanyLimit(company) {
+  const raw = prompt(`User limit for ${company.name} (active accounts, company admin included):`,
+    String(company.max_users ?? 10));
+  if (raw === null) return;
+  const value = Number(raw.trim());
+  if (!Number.isInteger(value) || value < 1 || value > 10000) { alert("Enter a whole number from 1 to 10000."); return; }
+  saveCompanyLimit(company, value);
+}
+
+async function saveCompanyLimit(company, value) {
+  try {
+    await api(`/companies/${company.company_id}`, { method: "PATCH", body: JSON.stringify({ max_users: value }) });
+    banner(`${company.name} may now have ${countUsers(value)}.`);
+  } catch (err) {
+    // Lower than its current users: the server says how many to remove first.
+    alert(err.message);
+  }
+  await load().catch((err) => banner(String(err.message), true));
+}
+
+function setCompanyActive(company, isActive) {
+  const question = isActive
+    ? `Restore ${company.name}? Its users can sign in again.`
+    : `Suspend ${company.name}?\n\nNone of its users can sign in, and anyone signed in is cut off. Its machines keep sending data.`;
+  if (!confirm(question)) return;
+  changeCompany(company, { is_active: isActive }, `${company.name} ${isActive ? "restored" : "suspended"}.`);
+}
+
 async function setCompanyDashboards(company, select) {
   if (!confirm(`${company.name} ${DASHBOARD_CONFIRM[select.value]}`)) {
     select.value = company.dashboards;
@@ -152,13 +252,23 @@ async function setCompanyDashboards(company, select) {
 function renderUsers() {
   const tbody = $("userRows");
   tbody.replaceChildren();
-  if (!users.length) { emptyRow(tbody, 6, "No users yet."); return; }
-  for (const u of users) {
+  const filter = $("userCompanyFilter").value;
+  // Grouped by organisation (internal staff first), then by username.
+  const shown = users
+    .filter((u) => filter === "" || String(u.company_id ?? "staff") === filter)
+    .sort((a, b) => (a.company_id === null ? "" : companyName(a.company_id))
+      .localeCompare(b.company_id === null ? "" : companyName(b.company_id))
+      || a.username.localeCompare(b.username));
+  if (!shown.length) { emptyRow(tbody, 6, "No users yet."); return; }
+  for (const u of shown) {
     const tr = document.createElement("tr");
     tr.append(cell(u.username));
-    tr.append(cell(u.role, "mono"));
+    tr.append(cell(ROLE_LABELS[u.role] || u.role));
     tr.append(cell(companyName(u.company_id)));
-    tr.append(u.is_active ? pill("yes", "active") : pill("no", "none"));
+    tr.append(u.is_active ? pill("yes", "active")
+      // Unlocked can also mean deactivated before the lock existed, or a staff
+      // account: say only what is known.
+      : pill(u.locked_by_admin ? "no 🔒" : "no", "none"));
     tr.append(cell(fmtDate(u.last_login_at)));
 
     const actions = document.createElement("td");
@@ -172,11 +282,23 @@ function renderUsers() {
     toggle.className = "link";
     toggle.textContent = u.is_active ? "Deactivate" : "Activate";
     toggle.addEventListener("click", () => setActive(u, !u.is_active));
+    reset.dataset.tip = "Set a new password. The user is logged out on all devices.";
+    toggle.dataset.tip = u.is_active ? "Log the user out and block their access. The account and its history are kept."
+      : "Allow the user to log in again.";
     actions.append(reset, toggle);
     tr.append(actions);
     tbody.append(tr);
   }
 }
+
+function fillUserFilter() {
+  const select = $("userCompanyFilter");
+  const previous = select.value;
+  select.replaceChildren(new Option("All organisations", ""), new Option("Internal staff", "staff"));
+  for (const c of companies) select.append(new Option(c.name, String(c.company_id)));
+  select.value = [...select.options].some((o) => o.value === previous) ? previous : "";
+}
+$("userCompanyFilter").addEventListener("change", () => renderUsers());
 
 function fillCompanySelects() {
   for (const select of document.querySelectorAll('select[name="company_id"]')) {
@@ -224,11 +346,13 @@ $("pwForm").addEventListener("submit", async (event) => {
   try {
     await api(`/users/${user.user_id}`, { method: "PATCH", body: JSON.stringify({ password }) });
     $("pwDialog").close();
-    banner(`Password updated for ${user.username}. Send it to them now — it is not stored anywhere readable.`);
+    banner(`Password updated for ${user.username}. Give it to them now; it cannot be viewed later.`);
   } catch (err) { banner(String(err.message), true); }
 });
 
 async function setActive(user, isActive) {
+  if (!isActive && user.company_id !== null && !confirm(
+    `Deactivate ${user.username}?\n\nTheir organisation admin will not be able to reactivate or change this account. Only you can.`)) return;
   try {
     await api(`/users/${user.user_id}`, { method: "PATCH", body: JSON.stringify({ is_active: isActive }) });
     banner(`${user.username} ${isActive ? "activated" : "deactivated"}.`);
@@ -250,7 +374,7 @@ function wireForm(formId, buttonId, submit) {
   const form = $(formId);
   $(buttonId).addEventListener("click", () => {
     form.hidden = !form.hidden;
-    if (!form.hidden) form.querySelector("input, select").focus();
+    if (!form.hidden) { hideBanner(); form.querySelector("input, select").focus(); }
   });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -367,6 +491,7 @@ async function load() {
   fillCompanySelects();
   renderMachines();
   renderCompanies();
+  fillUserFilter();
   renderUsers();
 }
 
@@ -390,13 +515,13 @@ wireForm("userForm", "addUserBtn", (data) =>
 // Spaces in a username are legal but a frequent cause of failed logins.
 $("userForm").querySelector('input[name="username"]').addEventListener("input", (event) => {
   $("userNameHint").textContent = event.target.value.includes(" ")
-    ? "This username contains a space — it will be easy to mistype at login."
-    : "Avoid spaces: they are easy to mistype at login.";
+    ? "This username contains a space, which is easy to mistype at login."
+    : "At least 3 characters. Avoid spaces.";
 });
 
 fetch("/api/me", { credentials: "same-origin" })
   .then((r) => (r.ok ? r.json() : null))
-  .then((me) => { if (me) $("who").textContent = `${me.display_name || me.username} (${me.role})`; })
+  .then((me) => { if (me) $("who").textContent = `${me.display_name || me.username} (${ROLE_LABELS[me.role] || me.role})`; })
   .catch(() => {});
 
 load().catch((err) => banner(`Could not load administration data: ${err.message}`, true));

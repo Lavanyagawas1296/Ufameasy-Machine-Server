@@ -2,20 +2,19 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light">
 <title>Usage report</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="customer-assets/app.css?v=29">
-<script src="customer-assets/app.js?v=28" defer></script>
+<link rel="stylesheet" href="customer-assets/app.css?v=31">
+<script src="customer-assets/app.js?v=29" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main-content">Skip to content</a>
 <header class="topbar">
   <div class="topbar-inner">
-    <button class="mobile-menu-btn" type="button" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></button>
     <div class="brand"><img class="brand-logo" src="customer-assets/Unnati.png" alt="" width="29" height="32"><span class="product-name">UFAMeasy</span><span class="product-sub">Machine monitoring</span></div>
-    <div class="mobile-header-title"><span class="mobile-title-main">Usage report</span><span class="mobile-title-sub">Machine: <span id="mobileMachineName">Machine 01</span></span></div>
+    <div class="mobile-header-title"><span class="mobile-title-main" id="mobilePageTitle">Usage report</span><span class="mobile-title-sub">Machine: <span id="mobileMachineName">Machine 01</span><select id="mobileMachineSelect" class="machine-select" hidden aria-label="Select machine"></select></span></div>
     <nav class="page-nav" aria-label="Primary">
       <a href="#report" data-route-link="report">Usage report</a>
       <a href="#logs" data-route-link="logs">Logs</a>

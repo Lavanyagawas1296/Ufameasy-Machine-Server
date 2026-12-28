@@ -188,8 +188,10 @@
 
     /* Topbar */
     .topbar {
-      height: 58px;
-      padding: 0 24px;
+      min-height: 58px;
+      padding: 8px 24px;
+      flex-wrap: wrap;
+      gap: 6px 16px;
       background: rgba(255, 255, 255, 0.85);
       backdrop-filter: saturate(180%) blur(12px);
       border-bottom: 1px solid var(--border);
@@ -373,6 +375,17 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+
+    /* Long G-code names: wrap onto a second line instead of "…". */
+    #rtFile {
+      font-size: 14px;
+      line-height: 1.25;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
     }
 
     .kpi-sub {
@@ -1653,6 +1666,22 @@
       color: var(--muted);
       border: 1px solid var(--border);
     }
+    .rmc-tag.tag-on {
+      background: rgba(22, 163, 74, 0.12);
+      color: var(--green);
+      border: 1px solid rgba(22, 163, 74, 0.4);
+    }
+    .services-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 24px;
+      font-size: 12px;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+    }
+    .services-bar strong { color: var(--text); }
     .rmc-actions-bar {
       display: flex;
       align-items: center;
@@ -2542,13 +2571,16 @@
     /* Top bar: never wrap words; a long file name shortens with "..." instead */
     .topbar .action-btn, .topbar-status-badge, .topbar-time, .user-chip-text strong, .user-chip-text span,
     .topbar-info-item > span { white-space: nowrap; }
-    .topbar-right { min-width: 0; flex-wrap: nowrap; }
+    .topbar-right { min-width: 0; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+    .topbar-left, .device-select-wrap { min-width: 0; }
+    select#deviceSelect { max-width: 28ch; min-width: 0; text-overflow: ellipsis; }
     .topbar-info-item { min-width: 0; flex: 0 1 auto; overflow: hidden; }
     #topbarFile { display: inline-block; max-width: 22ch; overflow: hidden; text-overflow: ellipsis;
       white-space: nowrap; vertical-align: bottom; }
     @media (max-width: 1600px) { .topbar-info-item > span { display: none; } }
     /* The file name is also on the Current File card: drop it from the bar first. */
-    @media (max-width: 1280px) { .topbar-info-item { display: none; } }
+    @media (max-width: 1500px) { .topbar-info-item { display: none; } }
+    @media (max-width: 1100px) { .topbar-time { display: none; } .topbar-right { gap: 8px; } }
 
     /* Logs: one readable line per event, raw record on click */
 
@@ -2578,6 +2610,9 @@
       .equip-name { font-size: 12px; }
       .equip-item .status-pill { font-size: 11px; padding: 2px 8px; }
     }
+    @media (max-width: 350px) { .equip-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    /* Two columns: the third of three small cards takes the full row, no empty hole. */
+    @media (max-width: 1200px) { .telemetry-row > :nth-last-child(2):nth-child(odd) { grid-column: 1 / -1; } }
 
     /* Powder feeder: what the machine really reports (on/off, last purge) */
     .powder-info { display: flex; flex-direction: column; gap: 6px; padding: 8px 0 4px; }
@@ -2601,12 +2636,15 @@
       .topbar-time, .user-chip-text { display: none; }
       .topbar-right { display: contents; }
       .topbar .user-chip { flex: none; }
-      .topbar .action-btn { font-size: 12px; padding: 4px 10px !important; }
+      .topbar .action-btn { font-size: 12px; padding: 4px 10px !important; min-height: 34px; display: inline-flex; align-items: center; }
+      select#deviceSelect { max-width: none; min-height: 34px; }
+      .pos-mode-select { min-height: 34px; }
       .topbar #companyDashLink { margin-left: 0; }
       .topbar > .topbar-right > a, .topbar > .topbar-right > #logoutBtn { order: 5; }
       .topbar::after { content: ""; order: 4; flex-basis: 100%; height: 0; }
     }
   </style>
+<link rel="stylesheet" href="/admin-assets/help.css?v=2">
 </head>
 <body>
 
@@ -2622,11 +2660,11 @@
     </div>
 
     <nav class="side-nav">
-      <button class="active" data-view="overview" type="button" onclick="switchTab('overview')">
+      <button class="active" data-view="overview" type="button" data-tip="Live status, camera and readings of the selected machine." onclick="switchTab('overview')">
         <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
         <span>Dashboard</span>
       </button>
-      <button data-view="controlPanel" type="button" onclick="switchTab('controlPanel')">
+      <button data-view="controlPanel" type="button" data-tip="Load, start, pause and stop jobs remotely." onclick="switchTab('controlPanel')">
         <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6"/></svg>
         <span>Control Panel</span>
       </button>
@@ -2634,15 +2672,15 @@
         <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><line x1="9" y1="12" x2="15" y2="12"/><line x1="9" y1="16" x2="13" y2="16"/></svg>
         <span>Parameters</span>
       </button>
-      <button data-view="history" type="button" onclick="switchTab('history')">
+      <button data-view="history" type="button" data-tip="Past jobs and the settings used for each one." onclick="switchTab('history')">
         <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
         <span>History</span>
       </button>
-      <button data-view="machineAccess" type="button" onclick="switchTab('machineAccess')">
+      <button data-view="machineAccess" type="button" data-tip="View and download the machine&#x27;s diagnostic logs." onclick="switchTab('machineAccess')">
         <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
         <span>Logs</span>
       </button>
-      <button data-view="trends" type="button" onclick="switchTab('trends')">
+      <button data-view="trends" type="button" data-tip="Charts of recent machine readings." onclick="switchTab('trends')">
         <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
         <span>Trends</span>
       </button>
@@ -2694,6 +2732,9 @@
       </div>
     </header>
 
+    <!-- Services switched on or off at the machine (UFAMeasy: Settings > Features) -->
+    <div id="servicesBar" class="services-bar" role="status" style="display:none;"></div>
+
     <!-- PAGE 1: OVERVIEW / DASHBOARD -->
     <main class="view-page active" id="view-overview">
       <!-- TOP KPI ROW -->
@@ -2701,7 +2742,7 @@
         <!-- Machine State -->
         <div class="kpi-card">
           <div class="kpi-header">
-            <span>Machine State</span>
+            <span data-tip="What the machine is doing now, as last reported by the machine.">Machine State</span>
             <span id="rtState"><span class="status-pill off">IDLE</span></span>
           </div>
           <div class="kpi-val" id="rtStateVal">Idle</div>
@@ -2710,7 +2751,7 @@
 
         <div class="kpi-card">
           <div class="kpi-header">
-            <span>Total run hours</span>
+            <span data-tip="Total operating hours reported by the machine. A dash means none have been reported yet.">Total run hours</span>
             <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
           </div>
           <div class="kpi-val" id="machineOverviewHours">—</div>
@@ -2720,7 +2761,7 @@
         <!-- Current File -->
         <div class="kpi-card">
           <div class="kpi-header">
-            <span>Current File</span>
+            <span data-tip="The G-code file of the current job and the layer in progress.">Current File</span>
             <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>
           </div>
           <div class="kpi-val" id="rtFile">&mdash;</div>
@@ -2730,7 +2771,7 @@
         <!-- Build Progress -->
         <div class="kpi-card">
           <div class="kpi-header">
-            <span>Build Progress</span>
+            <span data-tip="How much of the current job is complete.">Build Progress</span>
             <span id="progressPct" style="font-family:var(--font-mono);font-weight:700;color:var(--accent);">—</span>
           </div>
           <div class="kpi-bar-wrap">
@@ -2742,17 +2783,17 @@
         <!-- Laser Power -->
         <div class="kpi-card">
           <div class="kpi-header">
-            <span>Laser Power</span>
+            <span data-tip="Laser power as a percentage of the laser&#x27;s rated output.">Laser Power</span>
             <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
           </div>
           <div class="kpi-val" id="rtPower">&mdash;</div>
-          <div class="kpi-sub">Rated output</div>
+          <div class="kpi-sub">% of rated output</div>
         </div>
 
         <!-- Energy (Wh) -->
         <div class="kpi-card">
           <div class="kpi-header">
-            <span>Energy / Powder</span>
+            <span data-tip="Calculated for the current job: energy (Wh), powder (g) and deposition efficiency (the share of powder that becomes part of the build).">Energy / Powder</span>
             <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
           </div>
           <div class="kpi-val" id="est-energy">&mdash;</div>
@@ -2767,7 +2808,7 @@
           <div class="card-head">
             <div class="card-title">
               <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-              <span>Live Process View</span>
+              <span data-tip="Live camera video from the selected machine. It is available while the machine PC is publishing video.">Live Process View</span>
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
               <span id="cameraLiveBadge" class="live-indicator" style="display:none;">LIVE</span>
@@ -2815,7 +2856,7 @@
                   <span class="pos-dot" id="posConnDot"></span>
                   <span id="posConnText">—</span>
                 </div>
-                <select id="posModeSelect" class="pos-mode-select">
+                <select id="posModeSelect" data-tip="Choose which axis positions to show: machine, relative or work coordinates." class="pos-mode-select">
                   <option value="xma">MACH POS</option>
                   <option value="xmr">REL POS</option>
                   <option value="xwa">WORK POS</option>
@@ -2854,7 +2895,7 @@
             <div class="card-head">
               <div class="card-title">
                 <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-                <span>Equipment State</span>
+                <span data-tip="Whether each item is on or off, as last reported by the machine.">Equipment State</span>
               </div>
             </div>
             <div class="panel-body">
@@ -2911,7 +2952,7 @@
         <!-- Laser Power % -->
         <div class="telemetry-card">
           <div class="telemetry-card-head">
-            <span class="telemetry-name">Laser Power</span>
+            <span class="telemetry-name" data-tip="Laser power as a percentage of the laser&#x27;s rated output.">Laser Power</span>
             <span id="trendLaserValue" class="telemetry-badge">No data</span>
           </div>
           <svg id="trendLaser" class="telemetry-chart" viewBox="0 0 200 52" preserveAspectRatio="none"></svg>
@@ -2920,7 +2961,7 @@
         <!-- Melt Pool High -->
         <div class="telemetry-card">
           <div class="telemetry-card-head">
-            <span class="telemetry-name">Melt Pool High</span>
+            <span class="telemetry-name" data-tip="The melt pool high value reported by the machine.">Melt Pool High</span>
             <span id="trendMeltValue" class="telemetry-badge">No data</span>
           </div>
           <svg id="trendMelt" class="telemetry-chart" viewBox="0 0 200 52" preserveAspectRatio="none"></svg>
@@ -2929,7 +2970,7 @@
         <!-- Feed Override % -->
         <div class="telemetry-card">
           <div class="telemetry-card-head">
-            <span class="telemetry-name">Feed Override</span>
+            <span class="telemetry-name" data-tip="Feed rate adjustment set at the machine. 100% is the programmed speed.">Feed Override</span>
             <span id="trendFeedValue" class="telemetry-badge">No data</span>
           </div>
           <svg id="trendFeed" class="telemetry-chart" viewBox="0 0 200 52" preserveAspectRatio="none"></svg>
@@ -2938,7 +2979,7 @@
         <!-- Powder Feeder -->
         <div class="telemetry-card">
           <div class="telemetry-card-head">
-            <span class="telemetry-name">Powder Feeder</span>
+            <span class="telemetry-name" data-tip="Whether the powder feeder is on, and when it was last purged.">Powder Feeder</span>
             <span id="trendPowderValue" class="telemetry-badge">—</span>
           </div>
           <div id="powderFeederInfo" class="powder-info">
@@ -2956,7 +2997,7 @@
           <div class="card-head">
             <div class="card-title">
               <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
-              <span>Live Runtime Parameters</span>
+              <span data-tip="The latest values received from the machine. They update automatically.">Live Runtime Parameters</span>
             </div>
             <span style="font-size:11px;color:var(--accent);">Live Telemetry</span>
           </div>
@@ -2973,25 +3014,25 @@
         <div class="page-header-text">
           <div class="eyebrow">Machine Operation</div>
           <h1>Control Panel</h1>
-          <p>Load G-code files, inspect toolpaths, and operate print jobs directly from the dashboard</p>
+          <p>Load a G-code file and run the job remotely. First unlock the controls with your password, then select Take Control.</p>
         </div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <div id="rmcLockStatusWrap" style="display:flex;align-items:center;gap:8px;">
-            <span id="rmcLockBadge" class="rmc-tag tag-off" title="Control lock state">
+            <span id="rmcLockBadge" class="rmc-tag tag-off" data-tip="Shows who currently has control of this machine. Only one person can control it at a time.">
               <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
               <span id="rmcLockText">—</span>
             </span>
-            <button class="action-btn primary" id="rmcTakeLockBtn" type="button" title="Acquire exclusive control lock for this machine">
+            <button class="action-btn primary" id="rmcTakeLockBtn" type="button" data-tip="Reserve this machine for yourself. Others cannot send commands until you release it.">
               <span>Take Control</span>
             </button>
-            <button class="action-btn" id="rmcReleaseLockBtn" type="button" style="display:none;" title="Release exclusive control lock">
+            <button class="action-btn" id="rmcReleaseLockBtn" type="button" style="display:none;" data-tip="Let another person take control of this machine.">
               <span>Release Control</span>
             </button>
-            <button class="action-btn" id="rmcRequestReleaseBtn" type="button" style="display:none;">Request release</button>
-            <button class="action-btn" id="rmcForceTakeBtn" type="button" style="display:none;">Force take</button>
+            <button class="action-btn" id="rmcRequestReleaseBtn" type="button" data-tip="Ask the person in control to release this machine." style="display:none;">Request release</button>
+            <button class="action-btn" id="rmcForceTakeBtn" type="button" data-tip="Take control from the current person without waiting. Admins only. Contact them first." style="display:none;">Force take</button>
             <span id="rmcControlStatus" class="rmc-tag tag-off" style="display:none;"></span>
-            <button class="action-btn primary" id="rmcUnlockControlBtn" type="button">Unlock Controls</button>
-            <button class="action-btn" id="rmcLockControlBtn" type="button" style="display:none;">Lock Controls</button>
+            <button class="action-btn primary" id="rmcUnlockControlBtn" type="button" data-tip="Enter your login password to enable machine commands for a limited time.">Unlock Controls</button>
+            <button class="action-btn" id="rmcLockControlBtn" type="button" data-tip="Disable machine commands until you enter your password again." style="display:none;">Lock Controls</button>
           </div>
         </div>
       </div>
@@ -3014,7 +3055,7 @@
           <div class="card-head" style="justify-content:space-between;flex-wrap:wrap;gap:10px;">
             <div class="card-title">
               <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-              <span>Remote Machine Control</span>
+              <span data-tip="Each command passes four steps: Sent, Received by the machine, Accepted, and Done.">Remote Machine Control</span>
             </div>
             <div style="display:flex;align-items:center;gap:10px;">
               <span id="rmcJobBadge"><span class="status-pill off"><span class="badge-icon">⚡✕</span> OFFLINE</span></span>
@@ -3028,15 +3069,15 @@
                 <div class="val" id="rmcFileName" style="color:var(--accent);">—</div>
               </div>
               <div class="rmc-meta-item">
-                <div class="lbl">Controlled By</div>
+                <div class="lbl" data-tip="The person who currently has control of this machine.">Controlled By</div>
                 <div class="val" id="rmcControlledBy">—</div>
               </div>
               <div class="rmc-meta-item">
-                <div class="lbl">Remote Mode</div>
+                <div class="lbl" data-tip="Set at the machine. Ask: the operator at the machine must approve each remote command. Off: remote commands are refused.">Remote Mode</div>
                 <div class="val" id="rmcRemoteMode"><span class="rmc-tag tag-off">Mode: Off</span></div>
               </div>
               <div class="rmc-meta-item">
-                <div class="lbl">Local Operator</div>
+                <div class="lbl" data-tip="Whether someone is using the controls at the machine itself.">Local Operator</div>
                 <div class="val" id="rmcLocalBusy"><span class="rmc-tag tag-off">Idle</span></div>
               </div>
             </div>
@@ -3109,10 +3150,10 @@
         <div class="card-head" style="justify-content:space-between;">
           <div class="card-title">
             <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-            <span>RMC Command Audit &amp; Activity Log</span>
+            <span data-tip="Every remote command sent to this machine: who sent it, when, and the result.">Remote Command Log</span>
           </div>
           <div style="display:flex;align-items:center;gap:10px;">
-            <button class="action-btn" type="button" id="rmcRefreshAuditBtn" title="Refresh audit log" style="padding:3px 10px;font-size:11px;">Refresh</button>
+            <button class="action-btn" type="button" id="rmcRefreshAuditBtn" title="Refresh the command log" style="padding:3px 10px;font-size:11px;">Refresh</button>
           </div>
         </div>
         <div class="panel-body" style="padding:0;overflow-x:auto;">
@@ -3142,11 +3183,10 @@
             <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
             <span>Manual 5-Axis Motion & Jogging</span>
           </div>
-          <span style="font-size:10px;text-transform:uppercase;color:var(--accent);letter-spacing:0.06em;font-weight:700;">Phase 2 Module</span>
+          <span style="font-size:10px;text-transform:uppercase;color:var(--accent);letter-spacing:0.06em;font-weight:700;">Not available yet</span>
         </div>
         <div class="panel-body" style="padding:16px 20px;color:var(--muted);font-size:12px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
-          <div>5-Axis Directional Jogpad (X, Y, Z, B, C), Feedrate Spinboxes, and MDI Single-Line G-code Console will dock directly here.</div>
-          <span class="status-pill off">READY FOR INTEGRATION</span>
+          <div>Remote jogging and manual axis movement are not available in this version. Use the controls at the machine.</div>
         </div>
       </div>
     </main>
@@ -3192,7 +3232,7 @@
         <div class="page-header-text">
           <div class="eyebrow">Session Logs</div>
           <h1>Session History</h1>
-          <p>Past jobs on this machine — click <strong>View job settings</strong> to see the settings from the G-code file</p>
+          <p>Past jobs on the selected machine. Select <strong>View job settings</strong> to see the settings from the job's G-code file.</p>
         </div>
       </div>
 
@@ -3208,7 +3248,7 @@
         <div class="page-header-text">
           <div class="eyebrow">Machine logs</div>
           <h1>Logs</h1>
-          <p>Diagnostic logs uploaded from the selected machine</p>
+          <p>Diagnostic logs received from the selected machine. View and filter them here, or download them as a CSV file.</p>
         </div>
       </div>
 
@@ -3254,8 +3294,8 @@
       <div class="page-header">
         <div class="page-header-text">
           <div class="eyebrow">Visual Analytics</div>
-          <h1>Previous Trends &amp; Telemetry</h1>
-          <p>Comprehensive telemetry curves, live diffs, and multi-sensor overlay</p>
+          <h1>Trends</h1>
+          <p>Recent laser power, feed override, melt pool and powder feeder readings from the selected machine.</p>
         </div>
       </div>
 
@@ -3305,7 +3345,7 @@
       <!-- Multi-Line Overlay -->
       <div class="panel-card">
         <div class="card-head">
-          <div class="card-title"><span>Telemetry Multi-Sensor Overlay</span></div>
+          <div class="card-title"><span data-tip="Laser power, feed override and melt pool readings on one chart, so you can compare them over the same period.">Combined readings</span></div>
           <div style="display:flex;gap:16px;font-size:11px;">
             <span style="color:var(--accent);font-weight:700;">&#9644; Laser Power</span>
             <span style="color:var(--green);font-weight:700;">&#9644; Feed Override</span>
@@ -3371,7 +3411,7 @@
 <div id="rmcControlUnlockModal" class="rmc-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="rmcControlUnlockTitle" style="display:none;">
   <div class="rmc-modal" style="max-width:360px;">
     <div class="rmc-modal-head">
-      <div><h3 id="rmcControlUnlockTitle">Unlock Machine Controls</h3><p>Enter your login password to enable hazardous RMC actions.</p></div>
+      <div><h3 id="rmcControlUnlockTitle">Unlock Machine Controls</h3><p>Enter your login password to enable machine commands. Make sure the machine area is safe before you continue.</p></div>
     </div>
     <form id="rmcControlUnlockForm">
       <input id="rmcControlPassword" type="password" autocomplete="current-password" placeholder="Your login password" style="width:100%;box-sizing:border-box;padding:10px;margin:10px 0;background:#fff;border:1px solid var(--border);border-radius:8px;color:var(--heading);">
@@ -3543,6 +3583,40 @@
 
   function clearMachineOverviewMetrics() {
     if (machineOverviewHours) machineOverviewHours.textContent = "—";
+    renderServices(null);
+  }
+
+  // Older UFAMeasy versions do not report their switches: nothing is shown.
+  function renderServices(services) {
+    const bar = document.getElementById("servicesBar");
+    if (!bar) return;
+    bar.style.display = services ? "" : "none";
+    if (!services) return;
+    const tag = (label, on) => {
+      const el = document.createElement("span");
+      el.className = `rmc-tag ${on ? "tag-on" : "tag-busy"}`;
+      el.textContent = `${label}: ${on ? "On" : "Off"}`;
+      return el;
+    };
+    const title = document.createElement("span");
+    title.textContent = "Machine settings";
+    const parts = [title, tag("Cloud sync", services.cloud_sync), tag("Live data (MQTT)", services.mqtt),
+      tag("Remote control", services.remote_control)];
+    const notes = [];
+    if (!services.mqtt) notes.push("Live values are not updating.");
+    if (!services.cloud_sync) notes.push("New logs are not arriving.");
+    if (notes.length) {
+      const note = document.createElement("strong");
+      note.textContent = `Switched off at the machine. ${notes.join(" ")}`;
+      parts.push(note);
+    }
+    const changed = services.changed_at ? new Date(services.changed_at) : null;
+    if (changed && !Number.isNaN(changed.getTime())) {
+      const when = document.createElement("span");
+      when.textContent = `Last changed ${changed.toLocaleString("en-GB")}`;
+      parts.push(when);
+    }
+    bar.replaceChildren(...parts);
   }
 
   async function refreshMachineHours() {
@@ -3553,7 +3627,9 @@
       const response = await fetch(`/api/devices/${encodeURIComponent(did)}/overview`);
       if (!response.ok) throw new Error("Machine overview request failed");
       const overview = await response.json();
+      if (deviceSelect.value !== did) return;     // another machine was selected meanwhile
       if (machineOverviewHours) machineOverviewHours.textContent = formatMachineHours(overview.machine_hours);
+      renderServices(overview.services);
     } catch (_) {
       clearMachineOverviewMetrics();
     } finally {
@@ -3850,18 +3926,24 @@
       // Customers get the same dashboard, without anything that drives the
       // machine. The server refuses those calls for them regardless; this just
       // keeps the page honest about what they can do.
+      // The Control Panel (remote control) follows use_rmc, which customers lose
+      // while UFAM_CUSTOMER_RMC=0; the Logs page (machineAccess) still follows
+      // control_machine.
+      const hiddenViews = [];
+      if (!perms.includes('use_rmc')) hiddenViews.push('controlPanel');
       if (!perms.includes('control_machine')) {
         document.body.classList.add('no-machine-control');
-        for (const view of ['controlPanel', 'machineAccess']) {
-          for (const btn of document.querySelectorAll(`button[data-view="${view}"]`)) {
-            btn.style.display = 'none';
-          }
+        hiddenViews.push('machineAccess');
+      }
+      for (const view of hiddenViews) {
+        for (const btn of document.querySelectorAll(`button[data-view="${view}"]`)) {
+          btn.style.display = 'none';
         }
-        // Land on the dashboard if a hidden page was restored from last time.
-        const active = document.querySelector('.view-page.active');
-        if (active && ['view-controlPanel', 'view-machineAccess'].includes(active.id)) {
-          switchTab('overview');
-        }
+      }
+      // Land on the dashboard if a hidden page was restored from last time.
+      const active = document.querySelector('.view-page.active');
+      if (active && hiddenViews.some((view) => active.id === `view-${view}`)) {
+        switchTab('overview');
       }
     } catch (_) { /* header keeps placeholders */ }
   }
@@ -3903,6 +3985,7 @@
   // position (Preferences > Motion Control: axis order + axes fitted), e.g.
   // X Y Z A C (DED) or X Y Z A (PGP). Older UFAMeasy builds send none.
   const DEFAULT_AXES = ["X", "Y", "Z", "B", "C"];
+  const POSE_SLOTS = ["x", "y", "z", "a", "b", "c", "d", "e"];
   let machineAxes = DEFAULT_AXES;
   let axisValueEls = {};
 
@@ -3943,11 +4026,14 @@
       Object.values(axisValueEls).forEach(el => { el.textContent = "—"; });
       return;
     }
-    // Arrays are indexed by controller channel; objects by axis letter.
+    // Both formats are in controller-channel order: the position topic sends
+    // lists, and UFAMeasy's Pose dicts name channels 0-7 x y z a b c d e by
+    // slot, NOT by axis (in order X Y Z A C B, channel 4 "b" is really C).
+    // So read dicts by slot too; machineAxes gives the real letters.
+    const channels = Array.isArray(valObj) ? valObj
+      : (typeof valObj === "object" ? POSE_SLOTS.map(k => valObj[k] ?? valObj[k.toUpperCase()]) : []);
     const parts = machineAxes.map((letter, i) => {
-      let v = 0;
-      if (Array.isArray(valObj)) v = valObj[i] ?? 0;
-      else if (typeof valObj === "object") v = valObj[letter] ?? valObj[letter.toLowerCase()] ?? 0;
+      const v = channels[i] ?? 0;
       if (axisValueEls[letter]) axisValueEls[letter].textContent = formatSignedAxis(v, letter);
       return `${letter}: ${v}`;
     });
@@ -3984,7 +4070,7 @@
     if (data.current_file && !rmcOwnsJobDisplay) {
       const fn = String(data.current_file).trim();
       if (fn && fn.toLowerCase() !== 'unknown') {
-        if (rtFile) rtFile.textContent = fn;
+        if (rtFile) { rtFile.textContent = fn; rtFile.title = fn; }
         if (topbarFile) { topbarFile.textContent = fn; topbarFile.title = fn; }
       }
     }
@@ -4153,6 +4239,7 @@
     const lPts = trendHistory['trendLaser'] || [];
     const fPts = trendHistory['trendFeed'] || [];
     const mPts = trendHistory['trendMelt'] || [];
+    const pPts = trendHistory['trendPowder'] || [];  // empty: machines report on/off, not a rate
 
     const setBig = (id, bigId, pts, sfx) => {
       const el = document.getElementById(id);
@@ -4571,6 +4658,10 @@
   // Active Camera Device Tracker (Ensures device stream isolation)
   let activeCameraDevice = "";
 
+  // The machine this tab was showing. Not read from localStorage: the consumer
+  // dashboard saves its choice under the same key.
+  let shownDevice = null;
+
   // Comprehensive device change handler (Strict Device Isolation)
   async function handleDeviceChange(selectedDid) {
     if (!selectedDid) {
@@ -4590,7 +4681,8 @@
       return;
     }
 
-    const prevDid = localStorage.getItem("ufameasy_selected_device");
+    const prevDid = shownDevice;
+    shownDevice = selectedDid;
     if (prevDid && prevDid !== selectedDid && rmcLocks[prevDid]?.client_id === myClientId) {
       try {
         fetch(`/api/devices/${encodeURIComponent(prevDid)}/lock`, { method: "DELETE", headers: getRmcHeaders() });
@@ -4619,7 +4711,9 @@
 
     // 4. Camera card text for the selected device
     const idleDesc = document.querySelector("#cameraCollapsed .idle-desc");
-    if (idleDesc) idleDesc.textContent = `Real-time machine camera feed for ${selectedDid}`;
+    // The machine's name as shown in the selector, not its device id.
+    const selectedLabel = deviceSelect?.selectedOptions?.[0]?.textContent?.trim() || selectedDid;
+    if (idleDesc) idleDesc.textContent = `Real-time machine camera feed for ${selectedLabel}`;
 
     // 5. Fetch latest live parameters & positions for this device
     try {
@@ -5448,15 +5542,40 @@
 
   document.getElementById("maLogsBtn")?.addEventListener("click", viewLogs);
 
-  document.getElementById("maDownloadBtn")?.addEventListener("click", () => {
+  document.getElementById("maDownloadBtn")?.addEventListener("click", async () => {
     const deviceId = (deviceSelect?.value || '').trim();
     if (!deviceId) {
       showToast("Select a machine before downloading logs.", true);
       return;
     }
-    showToast("Downloading log CSV...");
-    window.location.href = `/logs/fetch?device_id=${encodeURIComponent(deviceId)}`;
-    logEvent("download_logs_csv", "server");
+    // Fetched first, not opened as a page: when the machine has no logs the
+    // server answers with an error, which belongs in a toast, not a raw page.
+    showToast("Preparing log CSV...");
+    try {
+      const res = await fetch(`/logs/fetch?device_id=${encodeURIComponent(deviceId)}`, { credentials: "same-origin" });
+      if (res.status === 401) { window.location.href = "/login"; return; }
+      if (!res.ok) {
+        let detail = "";
+        try { detail = (await res.json()).detail || ""; } catch (_) {}
+        showToast(res.status === 404
+          ? `No logs from ${deviceSelect?.selectedOptions?.[0]?.textContent?.trim() || deviceId} yet. Logs appear once the machine has sent data.`
+          : (detail || `Could not download logs (HTTP ${res.status}).`), true);
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${deviceId}_logs.csv`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      showToast("Log CSV downloaded.");
+      logEvent("download_logs_csv", "server");
+    } catch (_) {
+      showToast("Could not reach the server to download logs.", true);
+    }
   });
 
   // ── Remote Machine Control (RMC Phase 5) ──────────────────────────────────
@@ -5913,7 +6032,7 @@
     });
 
     // Synchronize Overview KPIs & Topbar
-    if (rtFile) rtFile.textContent = fn || "—";
+    if (rtFile) { rtFile.textContent = fn || "—"; rtFile.title = fn || ""; }
     if (topbarFile) { topbarFile.textContent = fn || "—"; topbarFile.title = fn || ""; }
     if (progressBar) progressBar.style.width = `${pct}%`;
     if (progressPct) progressPct.textContent = `${pct.toFixed(1)}%`;
@@ -7215,7 +7334,7 @@
         case "file_update": {
           const fn = String(msg.file_name || "").trim();
           if (fn && fn.toLowerCase() !== "unknown") {
-            if (rtFile) rtFile.textContent = fn;
+            if (rtFile) { rtFile.textContent = fn; rtFile.title = fn; }
             if (topbarFile) { topbarFile.textContent = fn; topbarFile.title = fn; }
             logEvent("file_update", fn);
           }
@@ -7366,5 +7485,6 @@
     startRmcStaleChecker();
   });
 </script>
+<script src="/admin-assets/help.js?v=2"></script>
 </body>
 </html>

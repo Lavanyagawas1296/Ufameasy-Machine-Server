@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>UFAMeasy — Administration</title>
-<link rel="stylesheet" href="/admin-assets/admin.css?v=3">
+<link rel="stylesheet" href="/admin-assets/admin.css?v=8">
+<link rel="stylesheet" href="/admin-assets/help.css?v=2">
 </head>
 <body>
 <header class="topbar">
@@ -26,25 +27,27 @@
       <h1>Machines</h1>
       <button type="button" class="primary" id="addMachineBtn">Add machine</button>
     </div>
-    <p class="hint">A machine must be registered here before it sends data. It
-      appears immediately, empty, until it first connects.</p>
+    <p class="hint">Register each machine here before connecting it. A registered machine is
+      listed immediately and shows “Waiting for first connection” until it sends data.</p>
     <form id="machineForm" class="card form" hidden>
       <h2>Register a machine</h2>
       <div class="grid">
         <label>Device ID
-          <input name="device_id" required minlength="3" maxlength="64"
+          <input autocomplete="off" name="device_id" required minlength="3" maxlength="64"
                  pattern="[a-z0-9][a-z0-9_\-]{2,63}" placeholder="device_014">
-          <small>Small letters, digits, <code>_ -</code>. This is also the machine's
-            MQTT username and its topic namespace — it cannot be changed later.</small>
+          <small>3 to 64 characters: lowercase letters, digits, <code>_</code> and <code>-</code>.
+            Also used as the machine's MQTT username. It cannot be changed later.</small>
         </label>
-        <label>Friendly name
-          <input name="name" maxlength="100" placeholder="Acme Line 2">
+        <label>Machine name
+          <input autocomplete="off" name="name" maxlength="100" placeholder="Acme Line 2">
+          <small>Shown on the dashboards. If left blank, the device ID is used.</small>
         </label>
         <label>Organisation
           <select name="company_id" required></select>
         </label>
         <label>Site
-          <input name="site" maxlength="100" value="Main Site">
+          <input autocomplete="off" name="site" maxlength="100" value="Main Site">
+          <small>Where the machine is located.</small>
         </label>
       </div>
       <div class="actions">
@@ -53,7 +56,7 @@
       </div>
     </form>
     <table class="data">
-      <thead><tr><th>Name</th><th>Device ID</th><th>Organisation</th><th>Site</th><th>Enabled</th><th>Last seen</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th data-tip="The machine&#x27;s permanent ID. It is also its MQTT username.">Device ID</th><th data-tip="The customer that owns this machine.">Organisation</th><th data-tip="Where the machine is located within the organisation.">Site</th><th data-tip="The server accepts data only from enabled machines.">Enabled</th><th data-tip="When the machine last sent data (Indian time).">Last seen</th><th></th></tr></thead>
       <tbody id="machineRows"></tbody>
     </table>
   </section>
@@ -64,12 +67,14 @@
       <h1>Organisations</h1>
       <button type="button" class="primary" id="addCompanyBtn">Add organisation</button>
     </div>
+    <p class="hint">Each organisation is a customer with its own users and machines. Set its user
+      limit, choose the dashboards its users can open, or suspend its access here.</p>
     <form id="companyForm" class="card form" hidden>
       <h2>Add an organisation</h2>
       <div class="grid">
         <label>Organisation name
-          <input name="name" required minlength="2" maxlength="100" placeholder="Acme Ltd">
-          <small>Shown to the customer's own users. Use the exact legal name.</small>
+          <input autocomplete="off" name="name" required minlength="2" maxlength="100" placeholder="Acme Ltd">
+          <small>Shown to the organisation's users. Use its full legal name.</small>
         </label>
       </div>
       <div class="actions">
@@ -78,7 +83,7 @@
       </div>
     </form>
     <table class="data">
-      <thead><tr><th>Organisation</th><th>Machines</th><th>Users</th><th>Created</th><th>Dashboards</th></tr></thead>
+      <thead><tr><th>Organisation</th><th data-tip="Machines owned by the organisation. Machines shared with it are not counted.">Machines</th><th data-tip="Active users compared with the maximum allowed. The organisation admin is counted; deactivated users are not.">Users / limit</th><th data-tip="Users of a suspended organisation cannot log in. Its machines keep sending data.">Status</th><th>Created</th><th data-tip="The dashboards this organisation&#x27;s users can open. A change applies immediately.&#10;&#10;Main: live view, camera, history and controls.&#10;Consumer: usage report, job history and logs.">Dashboards</th></tr></thead>
       <tbody id="companyRows"></tbody>
     </table>
   </section>
@@ -89,35 +94,36 @@
       <h1>Users</h1>
       <button type="button" class="primary" id="addUserBtn">Add user</button>
     </div>
-    <p class="hint">Normally you create one <strong>customer_admin</strong> per
-      organisation. That admin then creates the organisation's viewers and
-      operators, and chooses which machines each may use, on their own page.</p>
+    <p class="hint">Create one <strong>Organisation admin</strong> for each organisation. That
+      admin then adds the organisation's own operators and viewers, and chooses the machines
+      each of them can use.</p>
     <form id="userForm" class="card form" hidden>
       <h2>Add a user</h2>
       <div class="grid">
         <label>Username
-          <input name="username" required minlength="3" maxlength="64" placeholder="acme_admin">
-          <small id="userNameHint">Avoid spaces: they are easy to mistype at login.</small>
+          <input autocomplete="off" name="username" required minlength="3" maxlength="64" placeholder="acme_admin">
+          <small id="userNameHint">At least 3 characters. Avoid spaces.</small>
         </label>
         <label>Password
-          <input name="password" type="text" required minlength="10" maxlength="256">
-          <small>At least 10 characters. Shown as text so you can copy it to the customer.</small>
+          <input autocomplete="new-password" name="password" type="text" required minlength="10" maxlength="256">
+          <small>At least 10 characters. Copy it before you save; it cannot be viewed later.</small>
         </label>
         <label>Role
           <select name="role" required>
-            <option value="customer_admin">customer_admin — the organisation's admin: manages its users and machines</option>
-            <option value="customer_operator">customer_operator — sees and controls the machines its admin allows</option>
-            <option value="customer_viewer">customer_viewer — sees the machines its admin allows, read-only</option>
-            <option value="operator">operator — internal staff, all machines</option>
-            <option value="super_admin">super_admin — full administration</option>
+            <option value="customer_admin">Organisation admin — manages the organisation's users and machines</option>
+            <option value="customer_operator">Operator — views and controls the machines assigned</option>
+            <option value="customer_viewer">Viewer — views the machines assigned, read-only</option>
+            <option value="operator">Staff operator — internal staff, all machines</option>
+            <option value="super_admin">Super admin — internal staff, full administration</option>
           </select>
         </label>
         <label>Organisation
           <select name="company_id"></select>
-          <small>Required for customer roles; leave blank for internal staff.</small>
+          <small>Required for an organisation admin, operator or viewer. Leave as “none” for internal staff.</small>
         </label>
         <label>Display name
-          <input name="display_name" maxlength="100">
+          <input autocomplete="off" name="display_name" maxlength="100">
+          <small>Optional. The person's full name.</small>
         </label>
       </div>
       <div class="actions">
@@ -125,8 +131,11 @@
         <button type="button" class="ghost" data-close="userForm">Cancel</button>
       </div>
     </form>
+    <label class="filter">Show
+      <select id="userCompanyFilter" class="dash-select" aria-label="Filter users by organisation"></select>
+    </label>
     <table class="data">
-      <thead><tr><th>Username</th><th>Role</th><th>Organisation</th><th>Active</th><th>Last login</th><th></th></tr></thead>
+      <thead><tr><th>Username</th><th data-tip="Super admin: full administration of the system.&#10;Staff operator: internal staff; uses all machines, no administration.&#10;Organisation admin: manages the organisation&#x27;s users and machines.&#10;Operator: views the assigned machines and controls them where remote control is enabled.&#10;Viewer: views the assigned machines, read-only.">Role</th><th data-tip="Internal staff do not belong to an organisation.">Organisation</th><th data-tip="Only active users can log in, and only they count towards the organisation&#x27;s user limit. A lock means a super admin deactivated the account, so the organisation admin cannot change it.">Active</th><th data-tip="Date and time of the most recent login (Indian time).">Last login</th><th></th></tr></thead>
       <tbody id="userRows"></tbody>
     </table>
   </section>
@@ -139,10 +148,9 @@
     <p class="dialog-sub">New password for <strong id="pwUser"></strong>.</p>
     <label>New password
       <input id="pwValue" name="password" type="text" required minlength="10" maxlength="256" autocomplete="off">
-      <small>At least 10 characters. Shown as text so you can copy it to the user.</small>
+      <small>At least 10 characters. The user is logged out on all devices.</small>
     </label>
-    <p class="dialog-warn">The password is stored only as a hash. Copy it now —
-      it cannot be read back later.</p>
+    <p class="dialog-warn">Copy the password now and give it to the user. It cannot be viewed later.</p>
     <div class="actions">
       <button type="button" class="ghost" id="pwGenerate">Generate</button>
       <button type="button" class="ghost" id="pwCopy">Copy</button>
@@ -158,12 +166,12 @@
     <h2>Rename or move</h2>
     <p class="dialog-sub">Machine <strong id="editDevice"></strong>.</p>
     <div class="grid">
-      <label>Name <input id="editName" required maxlength="100"></label>
+      <label>Name <input autocomplete="off" id="editName" required maxlength="100"></label>
       <label>Organisation <select id="editCompany" name="company_id" required></select></label>
-      <label>Site <input id="editSite" maxlength="100"></label>
+      <label>Site <input autocomplete="off" id="editSite" maxlength="100"></label>
     </div>
-    <p class="dialog-warn">Moving a machine gives the new organisation its whole
-      history.</p>
+    <p class="dialog-warn">Moving a machine gives the new organisation access to its full history.
+      The current organisation loses access.</p>
     <div class="actions">
       <span class="spacer"></span>
       <button type="button" class="ghost" id="editCancel">Cancel</button>
@@ -174,8 +182,8 @@
 <!-- A machine password, shown once. -->
 <dialog id="secretDialog" class="dialog">
   <h2>Machine ready</h2>
-  <p class="dialog-sub">On the machine PC, enter these in UFAMeasy's <strong>Connect Machine</strong> window.
-    The machine can connect straight away.</p>
+  <p class="dialog-sub">On the machine PC, enter these details in UFAMeasy's <strong>Connect Machine</strong> window.
+    The machine can then connect immediately.</p>
   <div class="secret-row">
     <span class="secret-label">Device ID</span>
     <input id="secretDevice" readonly spellcheck="false">
@@ -191,13 +199,14 @@
     <textarea id="secretValue" rows="7" readonly spellcheck="false"></textarea>
     <div class="actions"><button type="button" class="ghost" data-copy="secretValue">Copy .env lines</button></div>
   </details>
-  <p class="dialog-warn">Shown only now. If the password is lost, use "Rotate password".</p>
+  <p class="dialog-warn">This password is shown only once. If it is lost, use “Rotate password” to issue a new one.</p>
   <div class="actions">
     <small id="secretCopied"></small>
     <span class="spacer"></span>
     <button type="button" class="primary" id="secretClose">Done</button>
   </div>
 </dialog>
-<script src="/admin-assets/admin.js?v=5"></script>
+<script src="/admin-assets/help.js?v=2"></script>
+<script src="/admin-assets/admin.js?v=10"></script>
 </body>
 </html>

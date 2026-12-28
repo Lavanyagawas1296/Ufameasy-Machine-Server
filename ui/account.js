@@ -2,11 +2,27 @@
 
 const $ = (id) => document.getElementById(id);
 
+let bannerTimer = null;
+// One message at a time. Errors stay longer than successes, and every message
+// can be closed; the banner sits under the top bar so it is seen when scrolled.
 function banner(message, isError = false) {
   const node = $("banner");
-  node.textContent = message;
+  node.replaceChildren(document.createTextNode(message));
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "banner-close";
+  close.setAttribute("aria-label", "Close message");
+  close.textContent = "✕";
+  close.addEventListener("click", hideBanner);
+  node.append(close);
   node.classList.toggle("is-error", isError);
   node.hidden = false;
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(hideBanner, isError ? 10000 : 6000);
+}
+function hideBanner() {
+  clearTimeout(bannerTimer);
+  $("banner").hidden = true;
 }
 
 $("pwForm").addEventListener("submit", async (event) => {

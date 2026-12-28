@@ -47,6 +47,12 @@ class NewCompany(BaseModel):
     name: str = Field(min_length=2, max_length=100)
 
 
+class CompanyChange(BaseModel):
+    # Suspended: none of the company's users can sign in; machines keep reporting.
+    is_active: bool | None = None
+    max_users: int | None = Field(default=None, ge=1, le=10000)
+
+
 class CompanyDashboards(BaseModel):
     # main: machine dashboard only; customer: PGP dashboard only; both.
     dashboards: str = Field(pattern=r"^(main|customer|both)$")
@@ -111,7 +117,15 @@ def _target(actor: CurrentUser, user_id: int) -> dict:
     user = db.get_user(user_id)
     if user is None or (not actor.has(MANAGE_USERS) and user.get("company_id") != actor.company_id):
         raise HTTPException(status_code=404, detail="User not found")
+    if user.get("locked_by_admin") and not actor.has(MANAGE_USERS):
+        # The super admin's decision is final: only the super admin can undo it.
+        raise HTTPException(status_code=403, detail=security.locked_by_admin_detail())
     return user
+
+
+def _limit_error(exc: db.UserLimitReached, actor: CurrentUser) -> HTTPException:
+    return HTTPException(status_code=409,
+                         detail=security.user_limit_message(exc, for_provider=actor.has(MANAGE_USERS)))
 
 
 @router.get("/users")
@@ -129,8 +143,11 @@ def create_user(body: NewUser, request: Request, actor: CurrentUser = Depends(_c
     _check_scope(actor, body.role, company_id)
     if db.get_user_with_hash(body.username.strip()):
         raise HTTPException(status_code=409, detail="Username already exists")
-    user_id = db.create_user(body.username.strip(), security.hash_password(body.password), body.role,
-                             company_id, body.display_name)
+    try:
+        user_id = db.create_user(body.username.strip(), security.hash_password(body.password), body.role,
+                                 company_id, body.display_name)
+    except db.UserLimitReached as exc:
+        raise _limit_error(exc, actor) from None
     db.add_audit("user_created", user_id=actor.user_id, username=actor.username, target=body.username,
                  detail={"role": body.role, "company_id": company_id}, client_ip=_ip(request))
     return db.get_user(user_id)
@@ -157,7 +174,14 @@ def change_user(user_id: int, body: UserChange, request: Request, actor: Current
     password = changes.pop("password", None)
     if password:
         changes["password_hash"] = security.hash_password(password)
-    db.update_user(user_id, **changes)
+    if actor.has(MANAGE_USERS) and changes.get("is_active") is not None:
+        # Deactivated by the super admin: locked so the company admin cannot
+        # reactivate or edit it. Reactivating by the super admin unlocks it.
+        changes["locked_by_admin"] = not changes["is_active"]
+    try:
+        db.update_user(user_id, **changes)
+    except db.UserLimitReached as exc:
+        raise _limit_error(exc, actor) from None
     if password or "is_active" in changes or new_role != target["role"] or \
             changes.get("company_id", target.get("company_id")) != target.get("company_id"):
         security.forget_user_sessions(user_id)
@@ -171,6 +195,25 @@ def change_user(user_id: int, body: UserChange, request: Request, actor: Current
 def list_companies(actor: CurrentUser = Depends(_super_admin)):
     return [{**c, "dashboards": security.company_dashboards(c["name"], c.get("dashboards"))}
             for c in db.list_companies()]
+
+
+@router.patch("/companies/{company_id}")
+def change_company(company_id: int, body: CompanyChange, request: Request,
+                   actor: CurrentUser = Depends(_super_admin)):
+    """Suspend or restore a company, or change its user limit."""
+    changes = body.model_dump(exclude_none=True)
+    try:
+        found = db.update_company(company_id, **changes)
+    except db.LimitBelowActiveUsers as exc:
+        raise HTTPException(status_code=409, detail=security.limit_too_low_message(exc)) from None
+    if not found:
+        raise HTTPException(status_code=404, detail="Company not found")
+    if "is_active" in changes:
+        # Signed-in users of a suspended company are cut off on their next request.
+        security.clear_session_cache()
+    db.add_audit("company_changed", user_id=actor.user_id, username=actor.username,
+                 target=str(company_id), detail=changes, client_ip=_ip(request))
+    return db.get_company(company_id)
 
 
 @router.put("/companies/{company_id}/dashboards")
