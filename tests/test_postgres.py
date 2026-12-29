@@ -57,6 +57,21 @@ class PostgresBackendTests(unittest.TestCase):
         db.delete_session("s1")
         self.assertEqual(db.list_sessions(), [])
 
+    def test_a_user_who_issued_machine_passwords_can_be_deleted(self):
+        # PostgreSQL enforces device_credentials.created_by; SQLite does not.
+        db = self.db
+        company = db.ensure_company("PGP Glass")
+        db.assign_device("m1", company, db.ensure_site(company, "Main"))
+        user = db.create_user("issuer", "hash", "super_admin")
+        db.create_device_credential("m1", "m1-hash", created_by=user)
+        db.set_user_devices(user, False, ["m1"])
+        db.create_login_session("token-hash", user, "2099-01-01T00:00:00+00:00", None, None)
+        self.assertTrue(db.delete_user(user))
+        self.assertIsNone(db.get_user(user))
+        self.assertIsNone(db.get_login_session("token-hash"))
+        self.assertEqual([c["password_hash"] for c in db.live_device_credentials("m1")], ["m1-hash"])
+        self.assertFalse(db.delete_user(user))
+
     def test_machine_credentials_view_for_the_mqtt_broker(self):
         db = self.db
         company = db.ensure_company("PGP Glass")

@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 let companies = [];
 let devices = [];
 let users = [];
+let myUserId = null;
 
 const ROLE_LABELS = {
   super_admin: "Super admin", operator: "Staff operator", customer_admin: "Organisation admin",
@@ -151,11 +152,27 @@ function renderMachines() {
   }
 }
 
+function companyMatches(c) {
+  const search = $("companySearch").value.trim().toLowerCase();
+  const status = $("companyStatusFilter").value;
+  const dashboards = $("companyDashboardFilter").value;
+  const active = c.is_active !== 0;
+  return c.name.toLowerCase().includes(search)
+    && (status === "" || (status === "active" && active) || (status === "suspended" && !active)
+      || (status === "over" && (c.active_users ?? 0) > (c.max_users ?? 10)))
+    && (dashboards === "" || (c.dashboards || "main") === dashboards);
+}
+
 function renderCompanies() {
   const tbody = $("companyRows");
   tbody.replaceChildren();
-  if (!companies.length) { emptyRow(tbody, 6, "No organisations yet."); return; }
-  for (const c of companies) {
+  const shown = companies.filter(companyMatches);
+  $("companyCount").textContent = shown.length === companies.length ? "" : `${shown.length} of ${companies.length}`;
+  if (!shown.length) {
+    emptyRow(tbody, 6, companies.length ? "No organisations match." : "No organisations yet.");
+    return;
+  }
+  for (const c of shown) {
     const tr = document.createElement("tr");
     tr.append(cell(c.name));
     tr.append(cell(String(devices.filter((d) => d.company_id === c.company_id).length)));
@@ -203,6 +220,12 @@ const DASHBOARD_OPTIONS = [
   ["customer", "Consumer dashboard"],
   ["both", "Both"],
 ];
+$("companyDashboardFilter").append(new Option("All", ""),
+  ...DASHBOARD_OPTIONS.map(([value, label]) => new Option(label, value)));
+$("companySearch").addEventListener("input", () => renderCompanies());
+$("companyStatusFilter").addEventListener("change", () => renderCompanies());
+$("companyDashboardFilter").addEventListener("change", () => renderCompanies());
+
 const DASHBOARD_CONFIRM = {
   main: "gets the main dashboard only.",
   customer: "gets the consumer dashboard only.\n\nIts users lose the machine dashboard, including live control of machines.",
@@ -255,6 +278,8 @@ async function setCompanyDashboards(company, select) {
   try {
     await api(`/companies/${company.company_id}/dashboards`,
       { method: "PUT", body: JSON.stringify({ dashboards: select.value }) });
+    // Said aloud: with a dashboard filter on, the row may now leave the list.
+    banner(`Dashboards changed for ${company.name}.`);
     await load();
   } catch (err) {
     select.value = company.dashboards;
@@ -296,6 +321,16 @@ function renderUsers() {
     reset.addEventListener("click", () => resetPassword(u));
     reset.dataset.tip = "Set a new password. The user is logged out on all devices.";
     actions.append(reset);
+    // The server refuses deleting your own account, so it is not offered.
+    if (u.user_id !== myUserId) {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "link danger";
+      remove.textContent = "Delete";
+      remove.dataset.tip = "Delete the account permanently. Machine data and history are kept.";
+      remove.addEventListener("click", () => openDeleteUser(u));
+      actions.append(remove);
+    }
     tr.append(actions);
     tbody.append(tr);
   }
@@ -369,6 +404,40 @@ async function setActive(user, isActive) {
     await load();
   } catch (err) { banner(String(err.message), true); }
 }
+
+let deleteTarget = null;
+
+function openDeleteUser(user) {
+  deleteTarget = user;
+  $("deleteUser").textContent = user.username;
+  const lastAdmin = user.role === "customer_admin" && user.is_active && !users.some((u) =>
+    u.user_id !== user.user_id && u.role === "customer_admin" && u.is_active && u.company_id === user.company_id);
+  $("deleteLastAdmin").hidden = !lastAdmin;
+  $("deleteLastAdmin").textContent = lastAdmin
+    ? `This is the only active admin of ${companyName(user.company_id)}. Without one, only a super admin can manage its users.` : "";
+  $("deleteConfirm").value = "";
+  $("deleteSubmit").disabled = true;
+  $("deleteDialog").showModal();
+  $("deleteConfirm").focus();
+}
+
+const deleteConfirmed = () => $("deleteConfirm").value.trim() === deleteTarget.username.trim();
+$("deleteConfirm").addEventListener("input", () => { $("deleteSubmit").disabled = !deleteConfirmed(); });
+$("deleteCancel").addEventListener("click", () => $("deleteDialog").close());
+$("deleteForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if ($("deleteSubmit").disabled || !deleteConfirmed()) return;
+  $("deleteSubmit").disabled = true;  // one request, however often it is clicked
+  const user = deleteTarget;
+  try {
+    await api(`/users/${user.user_id}`, { method: "DELETE" });
+    banner(`${user.username} deleted.`);
+  } catch (err) { banner(String(err.message), true); }
+  // Closed on an error too: the message is behind the dialog.
+  // Unless it was closed meanwhile and now asks about someone else.
+  if (deleteTarget === user) $("deleteDialog").close();
+  await load().catch((err) => banner(String(err.message), true));
+});
 
 function formValues(form) {
   const data = {};
@@ -517,8 +586,11 @@ wireForm("machineForm", "addMachineBtn", async (data) => {
   showMachinePassword(created);
   return created;
 });
-wireForm("companyForm", "addCompanyBtn", (data) =>
-  api("/companies", { method: "POST", body: JSON.stringify(data) }));
+wireForm("companyForm", "addCompanyBtn", async (data) => {
+  await api("/companies", { method: "POST", body: JSON.stringify(data) });
+  // Show the new organisation, whatever was being searched for.
+  for (const id of ["companySearch", "companyStatusFilter", "companyDashboardFilter"]) $(id).value = "";
+});
 wireForm("userForm", "addUserBtn", (data) =>
   api("/users", { method: "POST", body: JSON.stringify(data) }));
 
@@ -531,7 +603,12 @@ $("userForm").querySelector('input[name="username"]').addEventListener("input", 
 
 fetch("/api/me", { credentials: "same-origin" })
   .then((r) => (r.ok ? r.json() : null))
-  .then((me) => { if (me) $("who").textContent = `${me.display_name || me.username} (${ROLE_LABELS[me.role] || me.role})`; })
+  .then((me) => {
+    if (!me) return;
+    $("who").textContent = `${me.display_name || me.username} (${ROLE_LABELS[me.role] || me.role})`;
+    myUserId = me.user_id;
+    if (users.length) renderUsers();  // the list may have arrived first
+  })
   .catch(() => {});
 
 load().catch((err) => banner(`Could not load administration data: ${err.message}`, true));

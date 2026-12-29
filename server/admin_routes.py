@@ -191,6 +191,25 @@ def change_user(user_id: int, body: UserChange, request: Request, actor: Current
     return db.get_user(user_id)
 
 
+@router.delete("/users/{user_id}")
+def delete_user(user_id: int, request: Request, actor: CurrentUser = Depends(_super_admin)):
+    """Delete an account for good. Super admin only; deactivating is the reversible way.
+
+    Nobody can delete themselves, so a super admin always remains.
+    """
+    target = _target(actor, user_id)
+    if user_id == actor.user_id:
+        raise HTTPException(status_code=400, detail="You cannot delete your own account")
+    if not db.delete_user(user_id):
+        raise HTTPException(status_code=404, detail="User not found")
+    # The stored sessions are gone; this drops the ones cached in memory.
+    security.forget_user_sessions(user_id)
+    db.add_audit("user_deleted", user_id=actor.user_id, username=actor.username, target=target["username"],
+                 detail={"user_id": user_id, "role": target["role"], "company_id": target.get("company_id")},
+                 client_ip=_ip(request))
+    return {"deleted": user_id}
+
+
 @router.get("/companies")
 def list_companies(actor: CurrentUser = Depends(_super_admin)):
     return [{**c, "dashboards": security.company_dashboards(c["name"], c.get("dashboards"))}
