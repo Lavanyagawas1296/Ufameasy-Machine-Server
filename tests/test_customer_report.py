@@ -107,6 +107,70 @@ class UsageReportTests(unittest.TestCase):
         self._state(ist(DAY, "11:00"), "idle")
         self._conn(ist(DAY, "17:00"), "disconnected")
 
+    # -- cloud sync switched off at the machine -----------------------------------
+
+    def _sync(self, when, on):
+        self._event(when, "SettingChangedEvent", {"message": "Cloud sync", "services": {
+            "cloud_sync": on, "mqtt": True, "remote_control": False, "changed_at": when.isoformat()}})
+
+    def test_no_note_while_cloud_sync_is_on_or_was_never_reported(self):
+        self._one_day_of_work()
+        self.assertIsNone(self._report()["data_note"])
+        self._sync(ist(DAY, "18:00"), True)
+        self.assertIsNone(self._report()["data_note"])
+
+    def test_switched_off_during_a_job_stops_the_run_time_there(self):
+        self._conn(ist(DAY, "09:00"), "connected")
+        self._job(ist(DAY, "09:30"), "started", gcode_file="a.gcode")
+        self._state(ist(DAY, "09:30"), "running")
+        self._sync(ist(DAY, "10:00"), False)
+        rep = self._report(now=ist(DAY, "15:00"))
+        self.assertEqual(rep["totals"]["running_seconds"], 30 * 60)
+        self.assertIsNone(rep["running_now"])
+        self.assertEqual(rep["data_note"], "This machine is not sending new data. "
+                                           "Report is complete up to 10 Nov 2026, 10:00.")
+        self.assertEqual(rep["last_data_at"], "2026-11-10T04:00:00Z")      # not the setting itself
+
+    def test_the_gap_stays_in_the_report_after_it_is_switched_on_again(self):
+        self._conn(ist(DAY, "09:00"), "connected")
+        self._state(ist(DAY, "09:00"), "running")
+        self._sync(ist(DAY, "10:00"), False)
+        self._sync(ist(DAY, "10:30"), False)          # reported again at the next start
+        self._sync(ist(DAY, "12:00"), True)
+        self._conn(ist(DAY, "13:00"), "connected")
+        self._state(ist(DAY, "13:00"), "running")
+        self._state(ist(DAY, "13:20"), "idle")
+        rep = self._report()
+        self.assertEqual(rep["totals"]["running_seconds"], 80 * 60)
+        self.assertEqual(rep["data_note"], "No machine data was received: 10 Nov 2026, 10:00 to 12:00. "
+                                           "Work done in that time is not included.")
+
+    def test_only_periods_with_missing_data_get_the_note(self):
+        self._sync(ist(DAY, "10:00"), False)
+        before = DAY - timedelta(days=1)
+        self.assertIsNone(self._report(before, before)["data_note"])
+        after = DAY + timedelta(days=1)
+        self.assertIn("complete up to 10 Nov 2026, 10:00", self._report(after, after)["data_note"])
+
+    def test_a_quick_off_and_on_is_not_a_gap(self):
+        self._sync(ist(DAY, "10:00"), False)
+        self._sync(ist(DAY, "10:00", 30), True)
+        self.assertIsNone(self._report()["data_note"])
+
+    def test_many_gaps_are_shortened(self):
+        for hour in (9, 11, 13, 15):
+            self._sync(ist(DAY, f"{hour:02d}:00"), False)
+            self._sync(ist(DAY, f"{hour + 1:02d}:00"), True)
+        note = self._report()["data_note"]
+        self.assertIn("13:00 to 14:00; 10 Nov 2026, 15:00 to 16:00 and 2 earlier.", note)
+
+    def test_csv_ends_with_the_note(self):
+        self._one_day_of_work()
+        self.assertNotIn("Note:", "".join(report.jobs_csv(self._report())))
+        self._sync(ist(DAY, "18:00"), False)
+        self.assertIn("Note: This machine is not sending new data.",
+                      "".join(report.jobs_csv(self._report())).splitlines()[-1])
+
     # -- timeline and totals ------------------------------------------------------
 
     def test_day_totals_and_shift_timeline(self):

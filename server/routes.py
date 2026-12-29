@@ -713,12 +713,17 @@ def get_state(device_id: str, request: Request):
 
 
 def _clean_services(raw) -> dict | None:
-    """The machine's service switches (UFAMeasy: Settings > Features), or None."""
+    """The machine's service switches (UFAMeasy: Settings > Features and Camera), or None.
+
+    ``camera`` is None for a UFAMeasy version that does not report it.
+    """
     names = ("cloud_sync", "mqtt", "remote_control")
     if not isinstance(raw, dict) or not all(isinstance(raw.get(name), bool) for name in names):
         return None
     changed_at = _parse_iso(raw.get("changed_at"))
+    camera = raw.get("camera")
     return {**{name: raw[name] for name in names},
+            "camera": camera if isinstance(camera, bool) else None,
             "changed_at": changed_at.isoformat() if changed_at else None}
 
 

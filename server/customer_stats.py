@@ -304,6 +304,86 @@ def _connection_state_values() -> list[tuple[datetime, int, str]]:
     return sorted(values, key=lambda item: (item[0], item[1]))
 
 
+# -- time without machine data --------------------------------------------------
+# While cloud sync is switched off at the machine, UFAMeasy does not queue its
+# events, so what happened in that time never arrives, also not later.
+_MIN_DATA_GAP_S = 60
+_MAX_LISTED_GAPS = 2
+
+DataGap = tuple[datetime, "datetime | None"]      # (switched off, switched on or None)
+
+
+def data_gaps() -> list[DataGap]:
+    """When cloud sync was switched off, from the machine's SettingChangedEvents."""
+    rows = _read_rows(
+        "SELECT id, timestamp, payload FROM telemetry_events WHERE event_type = ? ORDER BY id",
+        ("SettingChangedEvent",),
+    )
+    gaps: list[DataGap] = []
+    off_since: datetime | None = None
+    for row in rows:
+        try:
+            payload = json.loads(row["payload"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        services = payload.get("services") if isinstance(payload, dict) else None
+        cloud_sync = services.get("cloud_sync") if isinstance(services, dict) else None
+        if not isinstance(cloud_sync, bool):
+            continue
+        changed = parse_server_timestamp(services.get("changed_at")) or parse_telemetry_timestamp(row["timestamp"])
+        if changed is None:
+            continue
+        if not cloud_sync:
+            off_since = off_since or changed
+        elif off_since is not None:
+            if (changed - off_since).total_seconds() >= _MIN_DATA_GAP_S:
+                gaps.append((off_since, changed))
+            off_since = None
+    if off_since is not None:
+        gaps.append((off_since, None))
+    return gaps
+
+
+def last_data_at() -> datetime | None:
+    """When the machine last sent data (a changed setting is not machine data)."""
+    rows = _read_rows(
+        "SELECT timestamp FROM telemetry_events WHERE event_type <> ? ORDER BY id DESC LIMIT 50",
+        ("SettingChangedEvent",),
+    )
+    return max((t for row in rows if (t := parse_telemetry_timestamp(row["timestamp"])) is not None), default=None)
+
+
+def data_note(gaps: list[DataGap], start: datetime, end: datetime, subject: str) -> str | None:
+    """What to tell the customer about missing data between *start* and *end*, or None.
+
+    The page, the PDF and the CSV files all show this text. ASCII only: it is
+    also sent as a response header.
+    """
+    tz = _telemetry_timezone()
+
+    def day(moment: datetime) -> str:
+        local = moment.astimezone(tz)
+        return f"{local.day} {local:%b %Y}"
+
+    def clock(moment: datetime) -> str:
+        return f"{moment.astimezone(tz):%H:%M}"
+
+    inside = [(off, on) for off, on in gaps if off < end and (on is None or on > start)]
+    sentences = []
+    if inside and inside[-1][1] is None:
+        off = inside.pop()[0]
+        sentences.append(f"This machine is not sending new data. {subject} is complete up to {day(off)}, {clock(off)}.")
+    if inside:
+        listed = [
+            f"{day(off)}, {clock(off)} to {clock(on) if day(off) == day(on) else f'{day(on)}, {clock(on)}'}"
+            for off, on in inside[-_MAX_LISTED_GAPS:]
+        ]
+        more = len(inside) - len(listed)
+        sentences.append(f"No machine data was received: {'; '.join(listed)}"
+                         f"{f' and {more} earlier' if more else ''}. Work done in that time is not included.")
+    return " ".join(sentences) or None
+
+
 # "failed" = the workbench ended the job itself (E-stop, lost controller, start failure).
 _JOB_END_STATUSES = frozenset({"stopped", "completed", "aborted", "failed"})
 _JOB_FILE_KEYS = ("gcode_file", "file_name", "current_file", "file")

@@ -305,12 +305,26 @@ function scheduleRefresh() {
 
 // ---------------------------------------------------------------- report rendering
 // Wording and numbers match the PDF (server/customer_report_pdf.py).
+// When the machine last sent data, not when this page was refreshed.
+function showLastData(iso) {
+  const at = iso ? new Date(iso) : null;
+  if (!at || !Number.isFinite(at.getTime())) { setText("freshness", "Last updated —"); return; }
+  const today = fmtIsoDate.format(at) === todayIso();
+  setText("freshness", `Last updated ${today ? fmtTime.format(at) : fmtDateTime(at)} IST`);
+}
+// The server writes the text, so the page, the PDF and the CSV files say the same.
+function showDataNote(id, note) {
+  if ($(id).textContent !== (note || "")) setText(id, note || "");
+  $(id).hidden = !note;
+}
+
 function renderReport(d) {
   const generated = new Date(d.generated_at);
   const machineName = d.machine_label || d.machine_name || "Machine 01";
   setText("machineName", machineName);
   setText("mobileMachineName", machineName);
-  setText("freshness", `Last updated ${fmtTime.format(generated)} IST`);
+  showLastData(d.last_data_at);
+  showDataNote("reportDataNote", d.data_note);
   setText("printMachine", machineName);
   setText("printPeriod", fmtPeriod(d.period));
   setText("printGenerated", `${fmtDateTime(generated)} IST`);
@@ -771,6 +785,8 @@ async function loadLogs(append = false) {
     const rows = await response.json();
     if (seq !== L.seq) return;
     L.cursor = response.headers.get("X-Next-Cursor");
+    showDataNote("logsDataNote", response.headers.get("X-Data-Note"));
+    showLastData(response.headers.get("X-Last-Data"));
     const body = $("logsBody");
     if (!append) clear(body);
     for (const row of rows) {
@@ -808,7 +824,7 @@ function route() {
 }
 
 let lastLive = 0, liveTimer = null;
-function applyLiveStatus(statusState, loadedFile, lastSeen) {
+function applyLiveStatus(statusState, loadedFile) {
   const st = typeof statusState === "string" ? statusState.trim().toLowerCase() : "";
   const active = st === "running" || st === "printing" || st === "paused";
   if ($("runningSlot")) {
@@ -823,10 +839,6 @@ function applyLiveStatus(statusState, loadedFile, lastSeen) {
       R.data.running_now = null;
     }
   }
-  if (lastSeen) {
-    const parsed = new Date(lastSeen);
-    if (Number.isFinite(parsed.getTime())) setText("freshness", `Last updated ${fmtTime.format(parsed)} IST`);
-  }
 }
 async function refreshOverviewOnce() {
   const controller = new AbortController();
@@ -835,7 +847,7 @@ async function refreshOverviewOnce() {
     const response = await request(api("overview"), { signal: controller.signal });
     if (needsLogin(response) || !response.ok) return;
     const data = await response.json();
-    applyLiveStatus(data.status && data.status.state, data.loaded_file, (data.status && data.status.last_seen) || data.server_time);
+    applyLiveStatus(data.status && data.status.state, data.loaded_file);
   } catch { /* ignore transient reconnect fetch errors */ } finally {
     clearTimeout(timeoutId);
   }
@@ -875,7 +887,7 @@ function connectLive() {
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === "customer_telemetry_update") {
-          applyLiveStatus(msg.status, msg.loaded_file, msg.last_seen);
+          applyLiveStatus(msg.status, msg.loaded_file);
           onTelemetryUpdate();
         }
       } catch { /* ignore */ }

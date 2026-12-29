@@ -142,6 +142,7 @@ button { cursor: pointer; }
   font-size: 13px; font-weight: 600; white-space: nowrap;
 }
 .notice { background: var(--warn-bg); border: 1px solid #F3D3A8; color: #7A4500; padding: 10px 14px; border-radius: 16px; }
+.data-note { margin: 0; font-weight: 600; }
 .inline-error { color: var(--bad); font-size: 14px; }
 .empty-state { color: var(--muted); padding: 12px 0 4px; }
 footer { color: var(--muted); font-size: 13px; padding: 12px 0 20px; text-align: center; }
@@ -614,6 +615,8 @@ pre { max-height: min(460px, 55vh); overflow: auto; white-space: pre-wrap; overf
          margin: 0 !important; padding: 12mm !important;
          font-family: Arial, Helvetica, sans-serif; font-size: 10pt; line-height: 1.25; color: var(--text); }
   .topbar, body > footer, .mobile-bottom-nav, .no-print, .skip-link, .notice, .toast, dialog, #page-logs, .more-button { display: none !important; }
+  /* Missing machine data must also be visible on paper (as in the PDF). */
+  .data-note:not([hidden]) { display: block !important; margin: 3mm 0 0; padding: 1.5mm 3mm; border-radius: 1.5mm; font-size: 9pt; }
   .shell { width: auto; margin: 0; padding: 0; }
   #page-report { display: flex !important; flex-direction: column; gap: 0; overflow: visible; }
   .report-body { display: block; min-height: 0; overflow: visible; opacity: 1 !important; }

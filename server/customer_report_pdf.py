@@ -480,6 +480,19 @@ def _header(c: _Canvas, report: dict[str, Any], generated: datetime) -> None:
     c.line(LEFT, 31.5, RIGHT, 31.5, NAVY, 0.9)
 
 
+def _data_note(c: _Canvas, report: dict[str, Any], top: float) -> float:
+    """The note about missing machine data; returns where the next section starts."""
+    note = report.get("data_note")
+    if not note:
+        return top
+    lines = wrap(note, 9.0, CONTENT_W - 6, 3, bold=True)
+    height = 3.0 + len(lines) * 4.0
+    c.round_rect(LEFT, top, CONTENT_W, height, 1.5, fill="#FDF1E3", stroke="#F3D3A8", width=0.6)
+    for index, line in enumerate(lines):
+        c.text(LEFT + 3, top + 4.6 + index * 4.0, line, 9.0, bold=True, color="#7A4500")
+    return top + height + 3.0
+
+
 def _card(c: _Canvas, x, y, w, h, label, value, subs, tone=None, waiting=False) -> None:
     c.round_rect(x, y, w, h, 1.8, fill="#FAFBFC" if waiting else "#FFFFFF", stroke=BORDER, width=0.6,
                  dash=(1.4, 1.0) if waiting else None)
@@ -841,7 +854,7 @@ def render(report: dict[str, Any]) -> bytes:
     tz_name = tz_label(generated)
     c = _Canvas()
     _header(c, report, generated)
-    y = _kpis(c, report, 34.0)
+    y = _kpis(c, report, _data_note(c, report, 34.0))
     y = _timeline(c, report, y + 5.0)
     y = _tables(c, report, y + 5.0, tz)
     _about(c, report, y + 2.5, tz_name)
