@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>UFAMeasy — Administration</title>
-<link rel="stylesheet" href="/admin-assets/admin.css?v=9">
+<link rel="stylesheet" href="/admin-assets/admin.css?v=10">
 <link rel="stylesheet" href="/admin-assets/help.css?v=2">
 </head>
 <body>
@@ -182,8 +182,8 @@
   <form method="dialog" id="deleteForm">
     <h2>Delete user</h2>
     <p class="dialog-sub">This permanently deletes <strong id="deleteUser"></strong> and logs them out on all
-      devices. Machine data, job history and the audit log are kept. To block access temporarily, use
-      “Deactivate” instead.</p>
+      devices. Machine data, job history and the audit log are kept. To block access temporarily, turn
+      off the “Active” switch instead.</p>
     <p class="dialog-warn" id="deleteLastAdmin" hidden></p>
     <label>Type the username to confirm
       <input id="deleteConfirm" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -242,6 +242,6 @@
   </div>
 </dialog>
 <script src="/admin-assets/help.js?v=2"></script>
-<script src="/admin-assets/admin.js?v=11"></script>
+<script src="/admin-assets/admin.js?v=12"></script>
 </body>
 </html>

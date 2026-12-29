@@ -375,7 +375,8 @@ class AdminConsoleTextTests(OrgAdminCase):
 
         script = (Path(__file__).resolve().parent.parent / "ui" / "admin.js").read_text(encoding="utf-8")
         self.assertNotIn("by org admin", script)
-        self.assertIn('u.locked_by_admin ? "no 🔒" : "no"', script)
+        self.assertIn("const locked = !u.is_active && u.locked_by_admin;", script)
+        self.assertIn('locked ? "🔒" : ""', script)
         # There can be several super admins: it may not have been this one.
         self.assertNotIn("by you", script)
 

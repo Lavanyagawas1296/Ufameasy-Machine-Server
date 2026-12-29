@@ -61,12 +61,35 @@ function cell(text, className) {
   if (className) td.className = className;
   return td;
 }
-function pill(text, kind) {
+// An on/off switch in a table cell: green when on, red when off. onToggle gets
+// the new state; without one the switch only shows the state. The tip sits on
+// the wrapper because a disabled button gets no mouse events.
+function switchCell(on, label, tip, onToggle, note) {
   const td = document.createElement("td");
-  const span = document.createElement("span");
-  span.className = `pill pill-${kind}`;
-  span.textContent = text;
-  td.append(span);
+  const wrap = document.createElement("div");
+  wrap.className = "switch-cell";
+  if (tip) wrap.dataset.tip = tip;
+  const sw = document.createElement("button");
+  sw.type = "button";
+  sw.className = on ? "switch is-on" : "switch";
+  sw.setAttribute("role", "switch");
+  sw.setAttribute("aria-checked", String(on));
+  sw.setAttribute("aria-label", label);
+  if (onToggle) {
+    sw.addEventListener("click", async () => {
+      sw.disabled = true;
+      sw.classList.add("is-busy");
+      try { await onToggle(!on); } finally { sw.disabled = false; sw.classList.remove("is-busy"); }
+    });
+  } else sw.disabled = true;
+  wrap.append(sw);
+  if (note) {
+    const span = document.createElement("span");
+    span.className = "switch-note";
+    span.textContent = note;
+    wrap.append(span);
+  }
+  td.append(wrap);
   return td;
 }
 function linkButton(text, onClick, tip) {
@@ -150,8 +173,14 @@ function renderUsers() {
     tr.append(cell(ROLE_LABELS[u.role] || u.role));
     const isMember = u.role !== "customer_admin";
     tr.append(cell(!isMember || u.all_devices ? "All" : u.device_ids.map(machineName).join(", ") || "None"));
-    tr.append(u.is_active ? pill("yes", "active")
-      : pill(u.locked_by_admin ? "no 🔒" : "no", "none"));
+    const locked = isMember && u.locked_by_admin;
+    const canToggle = isMember && !locked;
+    tr.append(switchCell(Boolean(u.is_active), `${u.username} active`,
+      locked ? `Off and locked: ${org.provider} deactivated this account. Only they can change it.`
+        : !isMember ? `${u.is_active ? "On" : "Off"}: managed by your provider.`
+          : u.is_active ? "On: this user can log in. Switch off to log them out and block access; the account is kept."
+            : "Off: this user cannot log in. Switch on to allow login again.",
+      canToggle ? (next) => setActive(u, next) : null, locked ? "🔒" : ""));
     tr.append(cell(fmtDate(u.last_login_at)));
     const actions = document.createElement("td");
     if (isMember && u.locked_by_admin) {
@@ -163,8 +192,6 @@ function renderUsers() {
         linkButton("Edit", () => editUser(u), "Change the role, display name or machines."),
         linkButton("Reset password", () => resetPassword(u),
           "Set a new password. The user is logged out on all devices."),
-        linkButton(u.is_active ? "Disable" : "Enable", () => setActive(u, !u.is_active),
-          u.is_active ? "Log the user out and block their access. The account is kept." : "Allow the user to log in again."),
       );
     } else {
       actions.textContent = "Managed by your provider";
@@ -271,15 +298,17 @@ function renderMachines() {
     const tr = document.createElement("tr");
     tr.append(cell(m.name));
     tr.append(cell(m.device_id, "mono"));
-    if (m.suspended) tr.append(pill("suspended by provider", "provisioned"));
-    else tr.append(m.enabled ? pill("yes", "active") : pill("no", "none"));
+    const shown = m.enabled && !m.suspended;
+    tr.append(switchCell(shown, `${m.name} enabled`,
+      m.suspended ? "Off: suspended by your provider. Only they can switch it back on."
+        : !m.owned ? `${m.enabled ? "On" : "Off"}: shared with you, so its owner decides.`
+          : m.enabled ? "On: your operators and viewers see this machine. Switch off to hide it; it keeps recording."
+            : "Off: hidden from your operators and viewers. Switch on to show it again.",
+      m.owned && !m.suspended ? (next) => setMachineEnabled(m, next) : null,
+      m.suspended ? "Suspended by provider" : ""));
     tr.append(cell(m.last_seen ? fmtDate(m.last_seen) : "Waiting for first connection"));
     const actions = document.createElement("td");
-    if (m.owned) {
-      actions.append(linkButton(m.enabled ? "Disable" : "Enable", () => setMachineEnabled(m, !m.enabled),
-        m.enabled ? "Hide this machine from your operators and viewers. It keeps recording."
-          : "Show this machine to your operators and viewers again."));
-    } else {
+    if (!m.owned) {
       actions.textContent = "Shared with you";
       actions.className = "hint";
     }
