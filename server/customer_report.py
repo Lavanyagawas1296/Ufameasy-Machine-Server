@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import sys
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Iterator
 
@@ -67,13 +68,19 @@ def _effective_state(connection: str | None, execution: str | None) -> str:
     return IDLE if connection == "connected" else OFF
 
 
-def state_intervals(start: datetime, end: datetime) -> list[tuple[datetime, datetime, str]]:
+def state_intervals(
+    start: datetime, end: datetime, gaps: list[stats.DataGap] | None = None,
+) -> list[tuple[datetime, datetime, str]]:
     """Machine state from ``start`` to ``end`` (UTC) as merged (from, to, state) intervals.
 
     A state lasts until the next reported change. Time before the first report,
-    and time while UFAMeasy is not connected to the machine, counts as off.
+    and time while UFAMeasy is not connected to the machine, counts as off. So
+    does time without machine data (*gaps*): the last state before it must not
+    go on counting as run time, and is not known afterwards either.
     """
     changes: list[tuple[datetime, int, str, str]] = []
+    for off, _on in gaps or ():
+        changes.append((off, sys.maxsize, "no data", ""))
     for timestamp, event_id, value in stats._state_change_values("execution_state"):
         changes.append((timestamp, event_id, "execution", str(value or "").strip().lower()))
     for timestamp, event_id, value in stats._connection_state_values():
@@ -90,7 +97,9 @@ def state_intervals(start: datetime, end: datetime) -> list[tuple[datetime, date
         if timestamp > cursor:
             intervals.append((cursor, timestamp, _effective_state(connection, execution)))
             cursor = timestamp
-        if kind == "connection":
+        if kind == "no data":
+            connection = execution = None
+        elif kind == "connection":
             connection = value
         else:
             execution = value
@@ -200,7 +209,8 @@ def usage_report(device_id: str, start_day: date, end_day: date, *, now: datetim
     period_start = datetime.combine(start_day, dtime.min, tzinfo=tz).astimezone(timezone.utc)
     period_end = datetime.combine(end_day + timedelta(days=1), dtime.min, tzinfo=tz).astimezone(timezone.utc)
     observed_end = min(period_end, now_utc)
-    intervals = state_intervals(period_start, max(period_start, observed_end))
+    gaps = stats.data_gaps()
+    intervals = state_intervals(period_start, max(period_start, observed_end), gaps)
 
     runs = stats._job_runs()
     period_runs = [run for run in runs if period_start <= run["started_at"] < period_end]
@@ -347,6 +357,8 @@ def usage_report(device_id: str, start_day: date, end_day: date, *, now: datetim
 
     return {
         "generated_at": stats.iso_utc(now_utc),
+        "last_data_at": stats.iso_utc(stats.last_data_at()),
+        "data_note": stats.data_note(gaps, period_start, observed_end, "Report"),
         "device_id": device_id,
         "machine_label": config.machine_label(device_id),
         "timezone": config.TELEMETRY_TZ,
@@ -580,6 +592,9 @@ def jobs_csv(report: dict[str, Any]) -> Iterator[str]:
         if report["operator_visible"]:
             row.insert(1, run.get("operator") or stats.UNKNOWN_OPERATOR)
         writer.writerow([_csv_safe(value) for value in row])
+        yield flush()
+    if report.get("data_note"):
+        writer.writerow([f"Note: {report['data_note']}"])
         yield flush()
 
 

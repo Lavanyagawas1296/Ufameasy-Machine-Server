@@ -273,6 +273,18 @@ def get_overview(
     return _json_response(data, request, if_none_match)
 
 
+def _log_data_state(device_id: str, start: datetime, end: datetime) -> tuple[str | None, str | None]:
+    """(note about missing machine data, time of the last machine data) for the Logs page."""
+    try:
+        gaps, last_data = customer_stats.cached_query(
+            device_id, "data_state", (), lambda: (customer_stats.data_gaps(), customer_stats.last_data_at()),
+        )
+    except customer_stats.CustomerDataError:
+        raise _generic_error(503, "service_unavailable") from None
+    note = customer_stats.data_note(gaps, start, min(end, datetime.now(timezone.utc)), "This list")
+    return note, customer_stats.iso_utc(last_data)
+
+
 @router.get("/logs")
 @_scoped
 def get_logs(
@@ -318,7 +330,11 @@ def get_logs(
         )
     except customer_stats.CustomerDataError:
         raise _generic_error(503, "service_unavailable") from None
-    headers = {"X-Next-Cursor": next_cursor} if next_cursor else None
+    note, last_data = _log_data_state(_customer_device_id, start, end)
+    # Always sent, also empty: a 304 answer must be able to clear an old note.
+    headers = {"X-Data-Note": note or "", "X-Last-Data": last_data or ""}
+    if next_cursor:
+        headers["X-Next-Cursor"] = next_cursor
     return _json_response(records, request, if_none_match, extra_headers=headers)
 
 
@@ -452,7 +468,7 @@ def download_file(
     )
 
 
-def _csv_stream(records: list[dict[str, str]]):
+def _csv_stream(records: list[dict[str, str]], note: str | None = None):
     buffer = io.StringIO(newline="")
     writer = csv.writer(buffer, lineterminator="\r\n")
     writer.writerow(("time_ist", "severity", "message"))
@@ -467,6 +483,11 @@ def _csv_stream(records: list[dict[str, str]]):
                 "%d %b %Y, %H:%M:%S IST"
             )
         writer.writerow((display_time, record["severity"], record["message"]))
+        yield buffer.getvalue()
+    if note:
+        buffer.seek(0)
+        buffer.truncate(0)
+        writer.writerow((f"Note: {note}",))
         yield buffer.getvalue()
 
 
@@ -495,7 +516,7 @@ def download_logs(
         start.strftime("%Y%m%dT%H%M%SZ"), end.strftime("%Y%m%dT%H%M%SZ")
     )
     return StreamingResponse(
-        _csv_stream(records),
+        _csv_stream(records, _log_data_state(_customer_device_id, start, end)[0]),
         media_type="text/csv; charset=utf-8",
         headers=_attachment_headers(filename),
     )

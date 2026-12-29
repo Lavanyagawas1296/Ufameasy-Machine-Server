@@ -12,8 +12,8 @@ from server.routes import _machine_services
 T1, T2 = "2026-12-27T10:00:00+00:00", "2026-12-27T11:00:00+00:00"
 
 
-def services(cloud, mqtt, remote, at):
-    return {"cloud_sync": cloud, "mqtt": mqtt, "remote_control": remote, "changed_at": at}
+def services(cloud, mqtt, remote, at, camera=True):
+    return {"cloud_sync": cloud, "mqtt": mqtt, "remote_control": remote, "camera": camera, "changed_at": at}
 
 
 class MachineServicesTests(unittest.TestCase):
@@ -48,6 +48,16 @@ class MachineServicesTests(unittest.TestCase):
     def test_malformed_values_are_ignored(self):
         self.by_event({"cloud_sync": "<b>yes</b>", "mqtt": True, "remote_control": True})
         self.assertIsNone(_machine_services("m1"))
+
+    def test_a_machine_without_a_camera(self):
+        self.by_event(services(True, True, True, T1, camera=False))
+        self.assertIs(_machine_services("m1")["camera"], False)
+
+    def test_an_older_version_does_not_report_the_camera(self):
+        for value in ({}, {"camera": "no"}):
+            self.by_event({"cloud_sync": True, "mqtt": False, "remote_control": False, **value})
+            self.assertIsNone(_machine_services("m1")["camera"])
+            self.assertFalse(_machine_services("m1")["mqtt"])
 
     def test_another_machine_does_not_get_these_events(self):
         self.by_event(services(False, False, False, T2))

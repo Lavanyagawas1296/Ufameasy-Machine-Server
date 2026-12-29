@@ -240,33 +240,6 @@
       color: var(--text);
     }
 
-    .topbar-status-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 4px 10px;
-      border-radius: 20px;
-      font-size: 13px;
-      font-weight: 600;
-      background: rgba(22, 163, 74, 0.1);
-      border: 1px solid rgba(22, 163, 74, 0.25);
-      color: var(--green);
-    }
-
-    .topbar-status-badge.disconnected {
-      background: rgba(220, 38, 38, 0.1);
-      border-color: rgba(220, 38, 38, 0.25);
-      color: var(--red);
-    }
-
-    .topbar-status-badge .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: currentColor;
-    }
-
-
     .topbar-right {
       display: flex;
       align-items: center;
@@ -285,14 +258,6 @@
       color: var(--text);
       font-family: var(--font-mono);
       font-weight: 600;
-    }
-
-    .topbar-time {
-      font-family: var(--font-mono);
-      color: var(--muted);
-      font-size: 13px;
-      padding-left: 14px;
-      border-left: 1px solid var(--border);
     }
 
     .user-avatar {
@@ -1671,17 +1636,14 @@
       color: var(--green);
       border: 1px solid rgba(22, 163, 74, 0.4);
     }
-    .services-bar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
+    .services-alert {
       padding: 8px 24px;
-      font-size: 12px;
-      color: var(--muted);
-      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+      font-weight: 600;
+      color: #92400e;
+      background: #fef3c7;
+      border-bottom: 1px solid #fde68a;
     }
-    .services-bar strong { color: var(--text); }
     .rmc-actions-bar {
       display: flex;
       align-items: center;
@@ -2260,19 +2222,11 @@
         padding: 4px 2px;
         width: 100%;
       }
-      .topbar-status-badge {
-        padding: 3px 8px;
-        font-size: 12px;
-        flex-shrink: 0;
-      }
       .topbar-right {
         gap: 8px;
         flex-shrink: 0;
       }
       .topbar-info-item {
-        display: none;
-      }
-      .topbar-time {
         display: none;
       }
       .user-avatar {
@@ -2569,7 +2523,7 @@
     body.machine-offline .side-footer .status-row { color: var(--muted); }
     body.machine-offline .pos-conn-indicator .pos-dot { box-shadow: none; }
     /* Top bar: never wrap words; a long file name shortens with "..." instead */
-    .topbar .action-btn, .topbar-status-badge, .topbar-time, .user-chip-text strong, .user-chip-text span,
+    .topbar .action-btn, .user-chip-text strong, .user-chip-text span,
     .topbar-info-item > span { white-space: nowrap; }
     .topbar-right { min-width: 0; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
     .topbar-left, .device-select-wrap { min-width: 0; }
@@ -2580,7 +2534,7 @@
     @media (max-width: 1600px) { .topbar-info-item > span { display: none; } }
     /* The file name is also on the Current File card: drop it from the bar first. */
     @media (max-width: 1500px) { .topbar-info-item { display: none; } }
-    @media (max-width: 1100px) { .topbar-time { display: none; } .topbar-right { gap: 8px; } }
+    @media (max-width: 1100px) { .topbar-right { gap: 8px; } }
 
     /* Logs: one readable line per event, raw record on click */
 
@@ -2628,25 +2582,105 @@
     .log-info { background: var(--panel3); color: var(--muted); }
     .log-warning { background: #fef3c7; color: #92400e; }
     .log-error { background: #fee2e2; color: #b91c1c; }
-    /* Phone header: row 1 = logo, machine, status, avatar; row 2 = links (scrolls sideways). */
+    /* Phone header: logo, machine, services, user icon. */
     @media (max-width: 768px) {
       .topbar { height: auto; flex-wrap: wrap; row-gap: 6px; padding: 8px 12px; }
       .topbar-left { flex: 1 1 0; min-width: 0; }
       .device-select-wrap { flex: 1 1 auto; max-width: none; min-width: 0; }
-      .topbar-time, .user-chip-text { display: none; }
+      .user-chip-text { display: none; }
       .topbar-right { display: contents; }
       .topbar .user-chip { flex: none; }
       .topbar .action-btn { font-size: 12px; padding: 4px 10px !important; min-height: 34px; display: inline-flex; align-items: center; }
       select#deviceSelect { max-width: none; min-height: 34px; }
       .pos-mode-select { min-height: 34px; }
-      .topbar #companyDashLink { margin-left: 0; }
-      .topbar > .topbar-right > a, .topbar > .topbar-right > #logoutBtn { order: 5; }
-      .topbar::after { content: ""; order: 4; flex-basis: 100%; height: 0; }
+    }
+
+    /* Machine services: a button in the top bar; the list opens below it. */
+    [hidden].services-btn, [hidden].services-panel, [hidden].services-backdrop, [hidden].services-alert { display: none; }
+    .services-btn { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 12px; flex: none;
+      border: 1px solid var(--border-light); border-radius: 999px; background: var(--panel); color: var(--text);
+      font: 600 13px var(--font-ui); white-space: nowrap; cursor: pointer; }
+    .services-btn:hover { border-color: var(--accent); }
+    .services-btn:focus-visible, .services-close:focus-visible, button.user-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .services-dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; flex: none; }
+    .services-btn[data-state="on"] .services-dot { background: #16a34a; }
+    .services-btn[data-state="alert"] { background: #fef3c7; border-color: #fcd34d; color: #92400e; }
+    .services-btn[data-state="alert"] .services-dot { background: #d97706; }
+    .services-backdrop { position: fixed; inset: 0; z-index: 1090; }
+    .services-panel { position: fixed; z-index: 1100; left: var(--left, 12px); top: var(--top, 60px); width: 300px;
+      max-width: calc(100vw - 24px); padding: 14px 16px; background: var(--panel); border: 1px solid var(--border);
+      border-radius: 14px; box-shadow: 0 16px 40px rgba(15, 23, 42, .18); }
+    .services-head { display: flex; align-items: center; justify-content: space-between; }
+    .services-head h2 { margin: 0; font-size: 15px; font-weight: 700; color: var(--heading); }
+    .services-close { display: grid; place-items: center; width: 32px; height: 32px; margin-right: -6px; border: 0;
+      border-radius: 8px; background: transparent; color: var(--muted); font-size: 20px; line-height: 1; cursor: pointer; }
+    .services-list { list-style: none; margin: 6px 0 10px; padding: 0; }
+    .services-list li { display: flex; align-items: center; gap: 10px; min-height: 40px; font-size: 14px; color: var(--text);
+      border-bottom: 1px solid var(--border); }
+    .services-list li::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; flex: none; }
+    .services-list li.is-on::before { background: #16a34a; }
+    .services-list strong { margin-left: auto; color: #475569; }
+    .services-list li.is-on strong { color: #15803d; }
+    .services-panel p { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+
+    /* Account links stay in the bar on laptops. */
+    button.user-chip { padding: 0; border: 0; background: none; font: inherit; text-align: left; color: inherit; border-radius: 999px; }
+    button.user-chip:enabled { cursor: pointer; }
+    button.user-chip .user-avatar { color: #fff; }
+    .account-menu { display: contents; }
+    .account-menu-head { display: none; }
+    @media (max-width: 1024px) {
+      .account-menu { display: none; }
+      .account-menu.open { display: flex; flex-direction: column; gap: 6px; position: absolute; top: calc(100% + 6px); right: 12px;
+        width: 240px; max-width: calc(100vw - 24px); padding: 12px; background: var(--panel); border: 1px solid var(--border);
+        border-radius: 14px; box-shadow: 0 16px 40px rgba(15, 23, 42, .18); }
+      .account-menu-head { display: block; padding: 0 4px 6px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+      .topbar .account-menu .action-btn { width: 100%; min-height: 44px; padding: 8px 14px !important; font-size: 14px; }
+    }
+
+    /* Laptops: one row, also with a long machine name. */
+    @media (min-width: 1025px) and (max-width: 1500px) {
+      .topbar-left, .topbar-right { gap: 8px; }
+      .topbar .account-menu .action-btn { padding: 5px 8px !important; font-size: 13px; }
+    }
+    @media (min-width: 1025px) and (max-width: 1300px) { .topbar select#deviceSelect { width: 140px; } }
+
+    /* No camera fitted: position and equipment use the room of the camera card. */
+    body.no-camera #cameraCard { display: none; }
+    body.no-camera .center-grid { grid-template-columns: minmax(0, 1fr); }
+    @media (min-width: 1025px) {
+      body.no-camera .side-stack { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
+    }
+
+    @media (max-width: 768px) {
+      .services-alert { padding: 8px 12px; }
+      .services-btn { min-height: 44px; padding: 4px 10px; gap: 6px; }
+      .services-label, .services-chevron { display: none; }
+      button.user-chip { min-width: 44px; min-height: 44px; justify-content: center; }
+      .services-backdrop { background: rgba(15, 23, 42, .45); }
+      .services-panel { left: 0; right: 0; top: auto; bottom: 0; width: auto; max-width: none; max-height: 85vh; overflow-y: auto;
+        padding: 10px 18px calc(18px + env(safe-area-inset-bottom, 0px)); border-radius: 18px 18px 0 0; border-width: 1px 0 0; }
+      .services-panel::before { content: ""; display: block; width: 40px; height: 4px; margin: 0 auto 8px; border-radius: 999px; background: #cbd5e1; }
+      .services-head h2 { font-size: 17px; }
+      .services-close { width: 44px; height: 44px; margin-right: -10px; }
+      .services-list li { min-height: 48px; font-size: 16px; }
+      .services-panel p { font-size: 13px; }
     }
   </style>
 <link rel="stylesheet" href="/admin-assets/help.css?v=2">
 </head>
 <body>
+
+<div id="servicesBackdrop" class="services-backdrop" hidden></div>
+<div id="servicesPanel" class="services-panel" role="dialog" aria-modal="true" aria-labelledby="servicesTitle" hidden>
+  <div class="services-head">
+    <h2 id="servicesTitle">Machine services</h2>
+    <button id="servicesClose" class="services-close" type="button" aria-label="Close">&times;</button>
+  </div>
+  <ul id="servicesList" class="services-list"></ul>
+  <p>Set in UFAMeasy on the machine PC.</p>
+  <p id="servicesChanged"></p>
+</div>
 
 <div class="app-shell">
   <!-- SIDEBAR -->
@@ -2709,10 +2743,13 @@
           </select>
         </div>
 
-        <div id="topbarStatusBadge" class="topbar-status-badge disconnected">
-          <span class="dot" id="statusDot"></span>
-          <span id="statusText">Disconnected</span>
-        </div>
+        <!-- Services switched on or off at the machine (UFAMeasy: Settings) -->
+        <button id="servicesBtn" class="services-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="servicesPanel" hidden>
+          <span class="services-dot"></span>
+          <span class="services-label">Services</span>
+          <span id="servicesCount"></span>
+          <svg class="services-chevron" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
       </div>
 
       <div class="topbar-right">
@@ -2722,18 +2759,20 @@
           <strong id="topbarFile">—</strong>
         </div>
 
-        <div class="topbar-time" id="topbarClock">-- : -- : --</div>
-        <div class="user-chip"><div class="user-avatar" id="userAvatar" title="">?</div><div class="user-chip-text"><strong id="userName">—</strong><span id="userRole"></span></div></div>
+        <button id="accountBtn" class="user-chip" type="button" aria-label="Account" aria-expanded="false" aria-controls="accountMenu"><span class="user-avatar" id="userAvatar" title="">?</span><span class="user-chip-text"><strong id="userName">—</strong><span id="userRole"></span></span></button>
+        <div id="accountMenu" class="account-menu">
+        <div class="account-menu-head" id="accountMenuName"></div>
         <a id="companyDashLink" href="/?view=customer" class="action-btn" style="padding:5px 10px;text-decoration:none;display:none;">Consumer dashboard</a>
         <a id="adminLink" href="/admin" class="action-btn" style="padding:5px 10px;text-decoration:none;display:none;">Administration</a>
         <a id="orgLink" href="/org" class="action-btn" style="padding:5px 10px;text-decoration:none;display:none;">Organisation</a>
         <a id="accountLink" href="/account" class="action-btn" style="padding:5px 10px;text-decoration:none;display:none;">My password</a>
         <button id="logoutBtn" type="button" class="action-btn" style="padding:5px 10px;">Log out</button>
+        </div>
       </div>
     </header>
 
-    <!-- Services switched on or off at the machine (UFAMeasy: Settings > Features) -->
-    <div id="servicesBar" class="services-bar" role="status" style="display:none;"></div>
+    <!-- Only when a switched-off service leaves data on this page out of date -->
+    <div id="servicesAlert" class="services-alert" role="status" hidden></div>
 
     <!-- PAGE 1: OVERVIEW / DASHBOARD -->
     <main class="view-page active" id="view-overview">
@@ -3500,9 +3539,6 @@
   const searchInput = document.getElementById("searchInput");
   const sliceFilter = document.getElementById("sliceFilter");
   const summary = document.getElementById("summary");
-  const statusDot = document.getElementById("statusDot");
-  const statusText = document.getElementById("statusText");
-  const topbarStatusBadge = document.getElementById("topbarStatusBadge");
   const eventsList = document.getElementById("eventsList");
   const eventsCount = document.getElementById("eventsCount");
   const deviceSelect = document.getElementById("deviceSelect");
@@ -3570,7 +3606,6 @@
   const estEnergy = document.getElementById("est-energy");
   const kpiConnVal = document.getElementById("kpiConnVal");
   const kpiConnSub = document.getElementById("kpiConnSub");
-  const topbarClock = document.getElementById("topbarClock");
   const machineOverviewHours = document.getElementById("machineOverviewHours");
   let machineOverviewRequestInFlight = false;
 
@@ -3587,37 +3622,115 @@
   }
 
   // Older UFAMeasy versions do not report their switches: nothing is shown.
+  let machineHasNoCamera = false;     // only when the machine says so
+  let shownServices = "";
   function renderServices(services) {
-    const bar = document.getElementById("servicesBar");
-    if (!bar) return;
-    bar.style.display = services ? "" : "none";
-    if (!services) return;
-    const tag = (label, on) => {
-      const el = document.createElement("span");
-      el.className = `rmc-tag ${on ? "tag-on" : "tag-busy"}`;
-      el.textContent = `${label}: ${on ? "On" : "Off"}`;
-      return el;
-    };
-    const title = document.createElement("span");
-    title.textContent = "Machine settings";
-    const parts = [title, tag("Cloud sync", services.cloud_sync), tag("Live data (MQTT)", services.mqtt),
-      tag("Remote control", services.remote_control)];
-    const notes = [];
-    if (!services.mqtt) notes.push("Live values are not updating.");
-    if (!services.cloud_sync) notes.push("New logs are not arriving.");
-    if (notes.length) {
-      const note = document.createElement("strong");
-      note.textContent = `Switched off at the machine. ${notes.join(" ")}`;
-      parts.push(note);
+    machineHasNoCamera = services?.camera === false;
+    const key = JSON.stringify(services ?? null);
+    if (key === shownServices) return;      // asked every few seconds: redraw only a change
+    shownServices = key;
+
+    // No camera fitted: no live camera card at all.
+    if (machineHasNoCamera && activeCameraDevice) stopCamera();
+    document.body.classList.toggle("no-camera", machineHasNoCamera);
+
+    const alertBar = document.getElementById("servicesAlert");
+    servicesBtn.hidden = !services;
+    if (!services) {
+      closeServices();
+      alertBar.hidden = true;
+      return;
     }
+    const rows = [["Cloud sync", services.cloud_sync], ["Live data (MQTT)", services.mqtt],
+      ["Remote control", services.remote_control]];
+    if (typeof services.camera === "boolean") rows.push(["Camera", services.camera, "Fitted", "Not fitted"]);
+    const on = rows.filter((row) => row[1]).length;
+    // Remote control or a camera may be off by choice; these two leave data out of date.
+    const missing = [];
+    if (!services.mqtt) missing.push("live values are not updating");
+    if (!services.cloud_sync) missing.push("new logs are not arriving");
+
+    servicesBtn.dataset.state = missing.length ? "alert" : on === rows.length ? "on" : "off";
+    document.getElementById("servicesCount").textContent = `${on}/${rows.length}`;
+    servicesBtn.setAttribute("aria-label", `Machine services: ${on} of ${rows.length} on`);
+    alertBar.hidden = !missing.length;
+    alertBar.textContent = missing.length ? `Switched off at the machine: ${missing.join(", and ")}.` : "";
+
+    document.getElementById("servicesList").replaceChildren(...rows.map(([label, enabled, onText = "On", offText = "Off"]) => {
+      const item = document.createElement("li");
+      item.className = enabled ? "is-on" : "";
+      const name = document.createElement("span");
+      name.textContent = label;
+      const value = document.createElement("strong");
+      value.textContent = enabled ? onText : offText;
+      item.append(name, value);
+      return item;
+    }));
     const changed = services.changed_at ? new Date(services.changed_at) : null;
-    if (changed && !Number.isNaN(changed.getTime())) {
-      const when = document.createElement("span");
-      when.textContent = `Last changed ${changed.toLocaleString("en-GB")}`;
-      parts.push(when);
-    }
-    bar.replaceChildren(...parts);
+    document.getElementById("servicesChanged").textContent = changed && !Number.isNaN(changed.getTime())
+      ? `Last changed ${changed.toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}`
+      : "";
   }
+
+  // Services list: a dropdown under its button, a sheet from the bottom on phones (CSS).
+  const servicesBtn = document.getElementById("servicesBtn");
+  const servicesPanel = document.getElementById("servicesPanel");
+  const servicesBackdrop = document.getElementById("servicesBackdrop");
+  function placeServices() {
+    const box = servicesBtn.getBoundingClientRect();
+    const left = Math.min(box.left, window.innerWidth - servicesPanel.offsetWidth - 12);
+    servicesPanel.style.setProperty("--left", `${Math.max(12, left)}px`);
+    servicesPanel.style.setProperty("--top", `${box.bottom + 8}px`);
+  }
+  function openServices() {
+    closeAccountMenu();
+    servicesPanel.hidden = servicesBackdrop.hidden = false;
+    servicesBtn.setAttribute("aria-expanded", "true");
+    placeServices();
+    document.getElementById("servicesClose").focus({ preventScroll: true });
+  }
+  function closeServices(returnFocus = false) {
+    if (servicesPanel.hidden) return;
+    servicesPanel.hidden = servicesBackdrop.hidden = true;
+    servicesBtn.setAttribute("aria-expanded", "false");
+    if (returnFocus) servicesBtn.focus({ preventScroll: true });
+  }
+  servicesBtn.addEventListener("click", () => (servicesPanel.hidden ? openServices() : closeServices(true)));
+  servicesBackdrop.addEventListener("click", () => closeServices(true));
+  document.getElementById("servicesClose").addEventListener("click", () => closeServices(true));
+  // The list has one control: keep the keyboard in it while it is open.
+  servicesPanel.addEventListener("keydown", (event) => { if (event.key === "Tab") event.preventDefault(); });
+
+  // Account links: in the bar on laptops, behind the user icon on phones and tablets (CSS).
+  const accountBtn = document.getElementById("accountBtn");
+  const accountMenu = document.getElementById("accountMenu");
+  const accountInMenu = window.matchMedia("(max-width: 1024px)");
+  function closeAccountMenu(returnFocus = false) {
+    if (!accountMenu.classList.contains("open")) return;
+    accountMenu.classList.remove("open");
+    accountBtn.setAttribute("aria-expanded", "false");
+    if (returnFocus) accountBtn.focus({ preventScroll: true });
+  }
+  accountBtn.addEventListener("click", () => {
+    const open = accountMenu.classList.toggle("open");
+    accountBtn.setAttribute("aria-expanded", String(open));
+  });
+  function applyBarWidth() {
+    accountBtn.disabled = !accountInMenu.matches;      // plain text on laptops
+    closeAccountMenu();
+    closeServices();
+  }
+  accountInMenu.addEventListener("change", applyBarWidth);
+  applyBarWidth();
+  window.addEventListener("resize", () => { if (!servicesPanel.hidden) placeServices(); });
+  document.addEventListener("click", (event) => {
+    if (!accountMenu.contains(event.target) && !accountBtn.contains(event.target)) closeAccountMenu();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    closeServices(true);
+    closeAccountMenu(true);
+  });
 
   async function refreshMachineHours() {
     const did = deviceSelect?.value;
@@ -3631,7 +3744,8 @@
       if (machineOverviewHours) machineOverviewHours.textContent = formatMachineHours(overview.machine_hours);
       renderServices(overview.services);
     } catch (_) {
-      clearMachineOverviewMetrics();
+      // Keep the last known services: one failed request changes nothing at the machine.
+      if (machineOverviewHours) machineOverviewHours.textContent = "—";
     } finally {
       machineOverviewRequestInFlight = false;
     }
@@ -3755,12 +3869,6 @@
     { chartId: "trendFeed", valueId: "trendFeedValue", suffix: "%", keys: ["feed_override_pct", "feed_override"] }
   ];
   let trendHistory = Object.fromEntries(trendDefinitions.map(def => [def.chartId, []]));
-
-  // Live Clock
-  setInterval(() => {
-    const d = new Date();
-    topbarClock.textContent = d.toTimeString().split(' ')[0];
-  }, 1000);
 
   // Tab switching
   function switchTab(name) {
@@ -3910,6 +4018,7 @@
       if (av) { av.textContent = (name[0] || '?').toUpperCase(); av.title = name; }
       const un = document.getElementById('userName'); if (un) un.textContent = name;
       const ur = document.getElementById('userRole'); if (ur) ur.textContent = ROLE_LABELS[currentUser.role] || currentUser.role || '';
+      document.getElementById('accountMenuName').textContent = [name, ur?.textContent].filter(Boolean).join(' · ');
       if (name) rmcOperatorName = name.slice(0, 40);
       const perms = currentUser.permissions || [];
       // Administrators move between the console and the machine dashboard.
@@ -3951,13 +4060,6 @@
 
   function setConn(connected) {
     currentMachineConnected = connected;
-    if (statusDot && statusText) {
-      statusDot.className = 'dot ' + (connected ? 'on' : '');
-      statusText.textContent = connected ? 'Server connected' : 'Server reconnecting…';
-    }
-    if (topbarStatusBadge) {
-      topbarStatusBadge.className = 'topbar-status-badge ' + (connected ? '' : 'disconnected');
-    }
     if (!connected) applyMachineOnline(false, null);
     if (kpiConnVal) {
       kpiConnVal.textContent = connected ? 'Connected' : 'Reconnecting...';
@@ -5250,6 +5352,12 @@
     clearTimeout(cameraPollTimer);
     cameraPollTimer = setTimeout(() => updateCamera(deviceId), CAMERA_POLL_MS);
 
+    // Not a fault. A picture that does arrive is still shown.
+    if (machineHasNoCamera && (stream ? stream.health?.online === false : httpStatus)) {
+      cameraStatus.textContent = "No camera";
+      showCameraMessage("This machine has no camera", "It is switched off in the machine's UFAMeasy settings.");
+      return;
+    }
     if (!stream) {
       cameraStatus.textContent = "Offline";
       // A short network break must not interrupt a picture that still plays.

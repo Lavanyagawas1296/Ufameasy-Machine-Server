@@ -314,6 +314,18 @@ class UsageReportPdfTests(unittest.TestCase):
         for title in titles + cards:
             self.assertIn(title, text)
 
+    def test_missing_machine_data_is_noted_on_the_page(self):
+        self._jobs(60)
+        rep = report.usage_report("dev", DAY - timedelta(days=6), DAY, now=NOW)
+        plain = pdf.render(rep)
+        self.assertNotIn("not sending new data", page_text(plain))
+        rep["data_note"] = ("This machine is not sending new data. Report is complete up to 10 Nov 2026, 10:00. "
+                            "No machine data was received: 8 Nov 2026, 10:00 to 12:00; 9 Nov 2026, 10:00 to "
+                            "12:00 and 3 earlier. Work done in that time is not included.")
+        document = pdf.render(rep)
+        self.assert_one_a4_page(document)
+        self.assertIn("not sending new data", page_text(document))
+
     def test_download_is_an_attachment(self):
         self._jobs(2)
         response = customer_routes.download_report_pdf(from_value="2026-11-10", to="2026-11-10",

@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="light">
 <title>Usage report</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="customer-assets/app.css?v=35">
-<script src="customer-assets/app.js?v=30" defer></script>
+<link rel="stylesheet" href="customer-assets/app.css?v=36">
+<script src="customer-assets/app.js?v=31" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main-content">Skip to content</a>
@@ -81,6 +81,7 @@
     </section>
     <p class="inline-error no-print" id="reportError" role="alert" hidden></p>
 
+    <p class="notice data-note" id="reportDataNote" role="status" hidden></p>
     <div class="running-slot no-print" id="runningSlot" hidden>
       <div class="running-clip">
         <section class="card running-card" id="runningNow" aria-label="Job running now">
@@ -187,6 +188,7 @@
 
   <section class="page" id="page-logs" data-page="logs" hidden>
     <h1>Logs</h1>
+    <p class="notice data-note" id="logsDataNote" role="status" hidden></p>
     <section class="card">
       <div class="filters-row">
         <div class="filters">
