@@ -71,12 +71,35 @@ function cell(text, className) {
   if (className) td.className = className;
   return td;
 }
-function pill(text, kind) {
+// An on/off switch in a table cell: green when on, red when off. onToggle gets
+// the new state; without one the switch only shows the state. The tip sits on
+// the wrapper because a disabled button gets no mouse events.
+function switchCell(on, label, tip, onToggle, note) {
   const td = document.createElement("td");
-  const span = document.createElement("span");
-  span.className = `pill pill-${kind}`;
-  span.textContent = text;
-  td.append(span);
+  const wrap = document.createElement("div");
+  wrap.className = "switch-cell";
+  if (tip) wrap.dataset.tip = tip;
+  const sw = document.createElement("button");
+  sw.type = "button";
+  sw.className = on ? "switch is-on" : "switch";
+  sw.setAttribute("role", "switch");
+  sw.setAttribute("aria-checked", String(on));
+  sw.setAttribute("aria-label", label);
+  if (onToggle) {
+    sw.addEventListener("click", async () => {
+      sw.disabled = true;
+      sw.classList.add("is-busy");
+      try { await onToggle(!on); } finally { sw.disabled = false; sw.classList.remove("is-busy"); }
+    });
+  } else sw.disabled = true;
+  wrap.append(sw);
+  if (note) {
+    const span = document.createElement("span");
+    span.className = "switch-note";
+    span.textContent = note;
+    wrap.append(span);
+  }
+  td.append(wrap);
   return td;
 }
 function emptyRow(tbody, colspan, message) {
@@ -101,7 +124,10 @@ function renderMachines() {
     tr.append(cell(companyName(d.company_id)));
     tr.append(cell(d.site_name || "—"));
     const enabled = d.status !== "suspended";
-    tr.append(enabled ? pill("yes", "active") : pill("no", "none"));
+    tr.append(switchCell(enabled, `${d.name || d.device_id} enabled`,
+      enabled ? "On: data from this machine is accepted. Switch off to stop accepting it; its history is kept."
+        : "Off: data from this machine is refused. Switch on to accept it again.",
+      (next) => setMachineEnabled(d.device_id, next)));
     // last_seen is NULL until the machine first reports: that is the difference
     // between "never connected" and "connected before, quiet now".
     tr.append(cell(d.last_seen ? fmtDate(d.last_seen) : "Waiting for first connection"));
@@ -112,11 +138,6 @@ function renderMachines() {
     rotate.className = "link";
     rotate.textContent = "Rotate password";
     rotate.addEventListener("click", () => rotateMachinePassword(d.device_id));
-    const suspend = document.createElement("button");
-    suspend.type = "button";
-    suspend.className = "link";
-    suspend.textContent = enabled ? "Disable" : "Enable";
-    suspend.addEventListener("click", () => setMachineEnabled(d.device_id, !enabled));
     const edit = document.createElement("button");
     edit.type = "button";
     edit.className = "link";
@@ -124,9 +145,7 @@ function renderMachines() {
     edit.addEventListener("click", () => editMachine(d));
     edit.dataset.tip = "Change the machine's name, organisation or site.";
     rotate.dataset.tip = "Issue a new password. The current one stops working immediately.";
-    suspend.dataset.tip = enabled ? "Stop accepting data from this machine. Its history is kept."
-      : "Accept data from this machine again.";
-    actions.append(edit, rotate, suspend);
+    actions.append(edit, rotate);
     tr.append(actions);
     tbody.append(tr);
   }
@@ -159,16 +178,10 @@ function renderCompanies() {
     seats.append(limit);
     tr.append(seats);
     const active = c.is_active !== 0;
-    const status = pill(active ? "active" : "suspended", active ? "active" : "none");
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "link";
-    toggle.textContent = active ? "Suspend" : "Restore";
-    toggle.dataset.tip = active ? "Log out all users of this organisation and block their access. Its machines keep sending data."
-      : "Allow this organisation's users to log in again.";
-    toggle.addEventListener("click", () => setCompanyActive(c, !active));
-    status.append(toggle);
-    tr.append(status);
+    tr.append(switchCell(active, `${c.name} active`,
+      active ? "On: this organisation's users can log in. Switch off to log them all out and block access; its machines keep sending data."
+        : "Off: this organisation is suspended. Switch on to let its users log in again.",
+      (next) => setCompanyActive(c, next)));
     tr.append(cell(fmtDate(c.created_at)));
     // Which dashboards this organisation's users get. Applies immediately.
     const td = document.createElement("td");
@@ -231,7 +244,7 @@ function setCompanyActive(company, isActive) {
     ? `Restore ${company.name}? Its users can sign in again.`
     : `Suspend ${company.name}?\n\nNone of its users can sign in, and anyone signed in is cut off. Its machines keep sending data.`;
   if (!confirm(question)) return;
-  changeCompany(company, { is_active: isActive }, `${company.name} ${isActive ? "restored" : "suspended"}.`);
+  return changeCompany(company, { is_active: isActive }, `${company.name} ${isActive ? "restored" : "suspended"}.`);
 }
 
 async function setCompanyDashboards(company, select) {
@@ -265,10 +278,14 @@ function renderUsers() {
     tr.append(cell(u.username));
     tr.append(cell(ROLE_LABELS[u.role] || u.role));
     tr.append(cell(companyName(u.company_id)));
-    tr.append(u.is_active ? pill("yes", "active")
-      // Unlocked can also mean deactivated before the lock existed, or a staff
-      // account: say only what is known.
-      : pill(u.locked_by_admin ? "no 🔒" : "no", "none"));
+    // Unlocked can also mean deactivated before the lock existed, or a staff
+    // account: say only what is known.
+    const locked = !u.is_active && u.locked_by_admin;
+    tr.append(switchCell(Boolean(u.is_active), `${u.username} active`,
+      u.is_active ? "On: this user can log in. Switch off to log them out and block access; the account and its history are kept."
+        : locked ? "Off and locked: you deactivated this account, so the organisation admin cannot change it. Switch on to allow login again."
+          : "Off: this user cannot log in. Switch on to allow login again.",
+      (next) => setActive(u, next), locked ? "🔒" : ""));
     tr.append(cell(fmtDate(u.last_login_at)));
 
     const actions = document.createElement("td");
@@ -277,15 +294,8 @@ function renderUsers() {
     reset.className = "link";
     reset.textContent = "Reset password";
     reset.addEventListener("click", () => resetPassword(u));
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "link";
-    toggle.textContent = u.is_active ? "Deactivate" : "Activate";
-    toggle.addEventListener("click", () => setActive(u, !u.is_active));
     reset.dataset.tip = "Set a new password. The user is logged out on all devices.";
-    toggle.dataset.tip = u.is_active ? "Log the user out and block their access. The account and its history are kept."
-      : "Allow the user to log in again.";
-    actions.append(reset, toggle);
+    actions.append(reset);
     tr.append(actions);
     tbody.append(tr);
   }
