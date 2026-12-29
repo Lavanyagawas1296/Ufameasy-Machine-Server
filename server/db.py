@@ -1336,6 +1336,26 @@ def update_user(user_id: int, **fields) -> bool:
     return bool(changed)
 
 
+def delete_user(user_id: int) -> bool:
+    """Remove an account for good; False when there is none.
+
+    Its sessions and machine list go with it. They are deleted here, not left to
+    ON DELETE CASCADE: SQLite does not enforce foreign keys on our connections
+    and can give the same user_id to the next account, which would inherit them.
+    Machine passwords it issued keep working. The audit log and the command
+    history store the username as text, so they are untouched.
+    """
+    with transaction() as conn:
+        if using_postgres():
+            # Locked first, so no password or session can be added for the
+            # account between the clean-up below and the delete.
+            conn.execute("SELECT user_id FROM users WHERE user_id = ? FOR UPDATE", (user_id,))
+        conn.execute("UPDATE device_credentials SET created_by = NULL WHERE created_by = ?", (user_id,))
+        conn.execute("DELETE FROM user_devices WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
+        return bool(conn.execute("DELETE FROM users WHERE user_id = ?", (user_id,)).rowcount)
+
+
 def create_login_session(token_hash: str, user_id: int, expires_at: str,
                          client_ip: str | None, user_agent: str | None) -> None:
     now = _now_iso()

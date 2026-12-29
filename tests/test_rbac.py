@@ -594,3 +594,78 @@ class MachineAdminTests(RbacTests):
         client = self.client("pgp_admin")
         self.assertEqual(client.post("/api/admin/devices/adm_m1/credentials/rotate").status_code, 403)
         self.assertEqual(client.patch("/api/admin/devices/adm_m1", json={"enabled": False}).status_code, 403)
+
+
+class UserDeletionTests(RbacTests):
+    """Super admins delete accounts for good; the history stays."""
+
+    def _id(self, username):
+        return db.get_user_with_hash(username)["user_id"]
+
+    def test_deleting_a_user_ends_its_access_and_keeps_the_history(self):
+        boss, viewer = self.client("boss"), self.client("pgp_view")
+        user_id = self._id("pgp_view")
+        company = db.get_user(user_id)["company_id"]
+        db.set_user_devices(user_id, False, ["pgp_machine"])
+        self.assertEqual(viewer.get("/api/me").status_code, 200)  # cached session
+        seats = db.get_company(company)["active_users"]
+
+        response = boss.delete(f"/api/admin/users/{user_id}")
+        self.assertEqual((response.status_code, response.json()), (200, {"deleted": user_id}))
+        self.assertEqual(viewer.get("/api/me").status_code, 401)
+        login = {"username": "pgp_view", "password": PASSWORD}
+        self.assertEqual(TestClient(self.main.app).post("/login", json=login).status_code, 401)
+        self.assertNotIn("pgp_view", [u["username"] for u in boss.get("/api/admin/users").json()])
+        self.assertEqual(db.get_company(company)["active_users"], seats - 1)
+        self.assertEqual(boss.delete(f"/api/admin/users/{user_id}").status_code, 404)
+
+        audit = db.list_audit()
+        entries = [row for row in audit if row["action"] == "user_deleted"]
+        self.assertEqual([(e["username"], e["target"]) for e in entries], [("boss", "pgp_view")])
+        self.assertTrue([row for row in audit if row["action"] == "login" and row["username"] == "pgp_view"])
+        self.assertTrue(db.device_exists("pgp_machine"))
+
+    def test_a_new_account_inherits_nothing_from_a_deleted_one(self):
+        # SQLite may give the new account the deleted one's id.
+        boss, old = self.client("boss"), self.client("acme_view")
+        user_id = self._id("acme_view")
+        db.set_user_devices(user_id, False, ["acme_machine"])
+        self.assertEqual(boss.delete(f"/api/admin/users/{user_id}").status_code, 200)
+        with db.connection() as conn:
+            for table in ("user_sessions", "user_devices"):
+                self.assertEqual(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE user_id = ?",
+                                              (user_id,)).fetchone()[0], 0, table)
+        created = boss.post("/api/admin/users", json={
+            "username": "acme_view", "password": "another-pass-123", "role": "customer_viewer",
+            "company_id": db.ensure_company("Acme")})
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(db.user_device_ids(created.json()["user_id"]), [])
+        self.assertEqual(old.get("/api/me").status_code, 401)
+
+    def test_only_super_admins_delete_and_never_themselves(self):
+        victim = self._id("pgp_view")
+        self.assertEqual(self.client().delete(f"/api/admin/users/{victim}").status_code, 401)
+        for username in ("op", "pgp_admin", "acme_view"):
+            self.assertEqual(self.client(username).delete(f"/api/admin/users/{victim}").status_code, 403, username)
+        self.assertIsNotNone(db.get_user(victim))
+        boss = self.client("boss")
+        self.assertEqual(boss.delete(f"/api/admin/users/{self._id('boss')}").status_code, 400)
+        self.assertEqual(boss.get("/api/me").status_code, 200)
+        self.assertEqual(boss.delete("/api/admin/users/999999").status_code, 404)
+        self.assertEqual(boss.delete("/api/admin/users/abc").status_code, 422)
+
+    def test_machine_passwords_outlive_the_admin_who_issued_them(self):
+        create_user("boss2", "super_admin")
+        db.set_device_status("pgp_machine", "active")
+        issued = self.client("boss2").post("/api/admin/devices/pgp_machine/credentials").json()
+        self.assertEqual(self.client("boss").delete(f"/api/admin/users/{self._id('boss2')}").status_code, 200)
+        live = db.live_device_credentials("pgp_machine")
+        self.assertEqual(len(live), 1)
+        self.assertTrue(security.verify_password(live[0]["password_hash"], issued["password"]))
+        with db.connection() as conn:
+            self.assertIsNone(conn.execute("SELECT created_by FROM device_credentials").fetchone()[0])
+
+    def test_a_deactivated_and_locked_account_can_be_deleted(self):
+        boss, user_id = self.client("boss"), self._id("pgp_view")
+        boss.patch(f"/api/admin/users/{user_id}", json={"is_active": False})
+        self.assertEqual(boss.delete(f"/api/admin/users/{user_id}").status_code, 200)

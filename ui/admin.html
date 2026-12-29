@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>UFAMeasy — Administration</title>
-<link rel="stylesheet" href="/admin-assets/admin.css?v=8">
+<link rel="stylesheet" href="/admin-assets/admin.css?v=9">
 <link rel="stylesheet" href="/admin-assets/help.css?v=2">
 </head>
 <body>
@@ -82,6 +82,23 @@
         <button type="button" class="ghost" data-close="companyForm">Cancel</button>
       </div>
     </form>
+    <div class="filters">
+      <label class="filter">Search
+        <input id="companySearch" type="search" autocomplete="off" placeholder="Organisation name">
+      </label>
+      <label class="filter">Status
+        <select id="companyStatusFilter" class="dash-select">
+          <option value="">All</option>
+          <option value="active">Active</option>
+          <option value="suspended">Suspended</option>
+          <option value="over">Over user limit</option>
+        </select>
+      </label>
+      <label class="filter">Dashboards
+        <select id="companyDashboardFilter" class="dash-select"></select>
+      </label>
+      <span id="companyCount" class="filter-count" role="status"></span>
+    </div>
     <table class="data">
       <thead><tr><th>Organisation</th><th data-tip="Machines owned by the organisation. Machines shared with it are not counted.">Machines</th><th data-tip="Active users compared with the maximum allowed. The organisation admin is counted; deactivated users are not.">Users / limit</th><th data-tip="Users of a suspended organisation cannot log in. Its machines keep sending data.">Status</th><th>Created</th><th data-tip="The dashboards this organisation&#x27;s users can open. A change applies immediately.&#10;&#10;Main: live view, camera, history and controls.&#10;Consumer: usage report, job history and logs.">Dashboards</th></tr></thead>
       <tbody id="companyRows"></tbody>
@@ -160,6 +177,24 @@
     </div>
   </form>
 </dialog>
+<!-- Deleting a user cannot be undone, so the username has to be typed. -->
+<dialog id="deleteDialog" class="dialog">
+  <form method="dialog" id="deleteForm">
+    <h2>Delete user</h2>
+    <p class="dialog-sub">This permanently deletes <strong id="deleteUser"></strong> and logs them out on all
+      devices. Machine data, job history and the audit log are kept. To block access temporarily, use
+      “Deactivate” instead.</p>
+    <p class="dialog-warn" id="deleteLastAdmin" hidden></p>
+    <label>Type the username to confirm
+      <input id="deleteConfirm" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </label>
+    <div class="actions">
+      <span class="spacer"></span>
+      <button type="button" class="ghost" id="deleteCancel">Cancel</button>
+      <button type="submit" class="primary danger" id="deleteSubmit" disabled>Delete user</button>
+    </div>
+  </form>
+</dialog>
 <!-- Rename a machine or move it to another organisation. -->
 <dialog id="editDialog" class="dialog">
   <form method="dialog" id="editForm">
@@ -207,6 +242,6 @@
   </div>
 </dialog>
 <script src="/admin-assets/help.js?v=2"></script>
-<script src="/admin-assets/admin.js?v=10"></script>
+<script src="/admin-assets/admin.js?v=11"></script>
 </body>
 </html>
