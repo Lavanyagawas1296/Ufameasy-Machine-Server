@@ -126,7 +126,7 @@ def _scoped(func):
 
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
-        with customer_stats.device_scope(kwargs.get("customer_device_id")):
+        with customer_stats.device_scope(kwargs["customer_device_id"]):
             return func(*args, **kwargs)
 
     return wrapper
@@ -295,7 +295,7 @@ def get_logs(
     cursor: str | None = None,
     limit: str | None = None,
     if_none_match: str | None = Header(default=None, alias="If-None-Match"),
-    _customer_device_id: str = Depends(_require_access),
+    customer_device_id: str = Depends(_require_access),
 ):
     normalized_severity = _normalized_log_severity(severity)
     try:
@@ -317,7 +317,7 @@ def get_logs(
     )
     try:
         records, next_cursor = customer_stats.cached_query(
-            _customer_device_id,
+            customer_device_id,
             "logs",
             (normalized_severity, from_norm, to_norm, cursor_norm, page_limit),
             lambda: customer_stats.customer_logs(
@@ -330,7 +330,7 @@ def get_logs(
         )
     except customer_stats.CustomerDataError:
         raise _generic_error(503, "service_unavailable") from None
-    note, last_data = _log_data_state(_customer_device_id, start, end)
+    note, last_data = _log_data_state(customer_device_id, start, end)
     # Always sent, also empty: a 304 answer must be able to clear an old note.
     headers = {"X-Data-Note": note or "", "X-Last-Data": last_data or ""}
     if next_cursor:
@@ -429,7 +429,7 @@ def view_file(
     request: Request,
     name: str | None = None,
     lines: str | None = None,
-    _customer_device_id: str = Depends(_require_access),
+    customer_device_id: str = Depends(_require_access),
 ):
     file_name = _validated_file_name(name)
     try:
@@ -451,7 +451,7 @@ def view_file(
 @_scoped
 def download_file(
     name: str | None = None,
-    _customer_device_id: str = Depends(_require_access),
+    customer_device_id: str = Depends(_require_access),
 ):
     file_name = _validated_file_name(name)
     try:
@@ -497,7 +497,7 @@ def download_logs(
     severity: str | None = None,
     from_value: str | None = Query(default=None, alias="from"),
     to: str | None = None,
-    _customer_device_id: str = Depends(_require_access),
+    customer_device_id: str = Depends(_require_access),
 ):
     normalized_severity = _normalized_log_severity(severity)
     start, end = _logs_range(from_value, to)
@@ -516,7 +516,7 @@ def download_logs(
         start.strftime("%Y%m%dT%H%M%SZ"), end.strftime("%Y%m%dT%H%M%SZ")
     )
     return StreamingResponse(
-        _csv_stream(records, _log_data_state(_customer_device_id, start, end)[0]),
+        _csv_stream(records, _log_data_state(customer_device_id, start, end)[0]),
         media_type="text/csv; charset=utf-8",
         headers=_attachment_headers(filename),
     )
